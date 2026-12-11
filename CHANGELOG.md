@@ -2,7 +2,8 @@
 
 ## 1.0.0 — 2026-12-11
 
-Renamed to **Spoolman for OrcaSlicer** and rewritten. Installing it takes over
+Renamed to **Spoolman for OrcaSlicer** and rewritten. Made for OrcaSlicer 2.6
+(nightly builds); it loads on 2.5.x without the live updates and the Spoolman tab. Installing it takes over
 the settings of Spoolman Filaments; disable the old plugin afterwards and pick
 **Set active Spoolman spool** under Others > Slicing Pipeline Plugin.
 
@@ -23,7 +24,7 @@ the settings of Spoolman Filaments; disable the old plugin afterwards and pick
   surfaces. An empty field means no override.
 - Shared settings: filaments with the same "Orca: Profile" value share them.
 - Presets are loaded into, renamed in and removed from the running
-  OrcaSlicer, with no restart (OrcaSlicer builds newer than 2.5.3).
+  OrcaSlicer, with no restart (OrcaSlicer 2.6 nightly).
 - Fix: saving a preset in OrcaSlicer wiped the filament's other extra fields
   in Spoolman 0.23 and older, which replace `extra` as a whole. The plugin
   now sends the full set.
