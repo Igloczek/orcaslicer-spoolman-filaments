@@ -7,7 +7,8 @@ the settings of Spoolman Filaments; disable the old plugin afterwards and pick
 **Set active Spoolman spool** under Others > Slicing Pipeline Plugin.
 
 - One preset per spool (the default), named with the filament left, e.g.
-  `JAYO PLA+ Black #4 · 550 g`. A sync you start keeps running every
+  `JAYO PLA+ Black · 550 g`; two spools that would share a name get their
+  Spoolman id. Spoolman ids are gone from names otherwise. A sync you start keeps running every
   5 minutes, renaming presets whose grams changed and moving the filament
   slots along. The startup sync never renames; it says when names are stale.
 - Spoolman tab: Spoolman's web UI next to Prepare, Preview and Device.

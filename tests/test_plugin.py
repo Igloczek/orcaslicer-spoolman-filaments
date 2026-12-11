@@ -139,7 +139,7 @@ class Generate(Base):
     def test_profile_contents(self):
         report = self.syncer().sync()
         self.assertEqual(len(report.created), 3)
-        p = self.profile("SUNLU pla matte white [Spoolman 1]")
+        p = self.profile("SUNLU pla matte white")
         self.assertEqual(p["filament_id"], "SPOOLMAN_1")
         self.assertEqual(p["inherits"], "")
         self.assertEqual(p["compatible_printers"], [])
@@ -148,13 +148,13 @@ class Generate(Base):
         self.assertEqual(p["hot_plate_temp"], ["60"])
         self.assertEqual(p["filament_cost"], ["20"])
         self.assertEqual(p["filament_start_gcode"], '"; Filament gcode\\n"')  # parent value, serialized
-        tpu = self.profile("Keleidi TPU 95A white [Spoolman 3]")
+        tpu = self.profile("Keleidi TPU 95A white")
         self.assertEqual(tpu["filament_type"], ["TPU"])
         self.assertEqual(tpu["filament_max_volumetric_speed"], "3.2")
 
     def test_name_never_contains_at(self):
         self.assertEqual(sf.filament_preset_name([{"id": 9, "name": "PLA @ home", "vendor": {"name": "Acme"}}]),
-                         "Acme PLA home [Spoolman 9]")
+                         "Acme PLA home")
 
     def test_new_profiles_have_no_info(self):
         self.syncer().sync()
@@ -187,14 +187,14 @@ class OrcaEdits(Base):
 
     def test_resave_without_edits_is_not_an_edit(self):
         self.syncer().sync()
-        self.orca_saves("Geeetech PLA Marble [Spoolman 2]")
-        self.assertEqual(self.syncer().push_saved("Geeetech PLA Marble [Spoolman 2]").pushed, [])
+        self.orca_saves("Geeetech PLA Marble")
+        self.assertEqual(self.syncer().push_saved("Geeetech PLA Marble").pushed, [])
         self.assertEqual(self.spoolman.patches, [])
 
     def test_saved_edit_goes_to_spoolman(self):
         self.syncer().sync()
-        self.orca_saves("Geeetech PLA Marble [Spoolman 2]", filament_flow_ratio="0.95", nozzle_temperature="225")
-        report = self.syncer().push_saved("Geeetech PLA Marble [Spoolman 2]")
+        self.orca_saves("Geeetech PLA Marble", filament_flow_ratio="0.95", nozzle_temperature="225")
+        report = self.syncer().push_saved("Geeetech PLA Marble")
         self.assertEqual(len(report.pushed), 1)
         fid, extra = self.spoolman.patches[0]
         self.assertEqual(fid, 2)
@@ -202,26 +202,26 @@ class OrcaEdits(Base):
         # Already in Spoolman: the next sync neither pushes again nor reverts the profile.
         report = self.syncer().sync()
         self.assertEqual(report.pushed, [])
-        self.assertEqual(self.profile("Geeetech PLA Marble [Spoolman 2]")["filament_flow_ratio"], ["0.95"])
+        self.assertEqual(self.profile("Geeetech PLA Marble")["filament_flow_ratio"], ["0.95"])
 
     def test_edit_made_while_plugin_was_off_is_pushed_on_sync(self):
         self.syncer().sync()
-        self.orca_saves("Geeetech PLA Marble [Spoolman 2]", filament_retraction_length="0.6")
+        self.orca_saves("Geeetech PLA Marble", filament_retraction_length="0.6")
         report = self.syncer().sync()
         self.assertEqual(self.spoolman.patches, [(2, {"orca_filament_retraction_length": "0.6"})])
-        self.assertEqual(report.pushed[0], "Geeetech PLA Marble [Spoolman 2]: filament_retraction_length")
+        self.assertEqual(report.pushed[0], "Geeetech PLA Marble: filament_retraction_length")
 
     def test_spoolman_change_reaches_profile(self):
         self.syncer().sync()
         self.spoolman.data[1]["filament"]["extra"]["orca_filament_flow_ratio"] = '"0.9"'
         report = self.syncer().sync()
-        self.assertEqual(report.updated, ["Geeetech PLA Marble [Spoolman 2]"])
-        self.assertEqual(self.profile("Geeetech PLA Marble [Spoolman 2]")["filament_flow_ratio"], ["0.9"])
+        self.assertEqual(report.updated, ["Geeetech PLA Marble"])
+        self.assertEqual(self.profile("Geeetech PLA Marble")["filament_flow_ratio"], ["0.9"])
 
 
 class Retraction(OrcaEdits):
     """Filament retraction overrides live in Spoolman, so a filament brings its own."""
-    NAME = "Geeetech PLA Marble [Spoolman 2]"
+    NAME = "Geeetech PLA Marble"
 
     def set_extra(self, fid, **values):
         self.spoolman.data[fid - 1]["filament"]["extra"].update({f"orca_{k}": v for k, v in values.items()})
@@ -296,7 +296,7 @@ class Retraction(OrcaEdits):
 
 
 class OrcaCloud(Base):
-    NAME = "Geeetech PLA Marble [Spoolman 2]"
+    NAME = "Geeetech PLA Marble"
 
     def uploaded(self):
         (self.profiles / f"{self.NAME}.info").write_text(
@@ -333,12 +333,12 @@ class OrcaCloud(Base):
         self.syncer().sync()
         self.uploaded()
         self.spoolman.data[1]["filament"]["name"] = "Geeetech PLA Marble Grey"
-        new = self.profiles / "Geeetech PLA Marble Grey [Spoolman 2].json"
+        new = self.profiles / "Geeetech PLA Marble Grey.json"
         self.syncer().sync()  # no running app to follow: the name stays
         self.assertFalse(new.exists())
         syncer = self.syncer()
         syncer.rename_live = lambda old, name: True  # the app took the new profile and deleted the old
-        self.assertEqual(syncer.sync(live=True).renamed, [f"{self.NAME} → Geeetech PLA Marble Grey [Spoolman 2]"])
+        self.assertEqual(syncer.sync(live=True).renamed, [f"{self.NAME} → Geeetech PLA Marble Grey"])
         self.assertTrue(new.exists())
         self.assertFalse((self.profiles / f"{self.NAME}.json").exists())
         # A new cloud copy; the old one is marked for deletion should the app's delete not have run.
@@ -351,7 +351,7 @@ class Security(Base):
         self.spoolman.data[1]["filament"]["extra"].update({
             "orca_filament_start_gcode": '"M104 S300"', "orca_filament_id": '"X"', "orca_inherits": '"Y"'})
         self.syncer().sync()
-        p = self.profile("Geeetech PLA Marble [Spoolman 2]")
+        p = self.profile("Geeetech PLA Marble")
         self.assertEqual(p["filament_start_gcode"], '"; Filament gcode\\n"')
         self.assertEqual(p["filament_id"], "SPOOLMAN_2")
         self.assertEqual(p["inherits"], "")
@@ -367,7 +367,7 @@ class Security(Base):
 
     def test_users_own_profile_with_the_same_name_is_left_alone(self):
         self.profiles.mkdir(parents=True)
-        mine = self.profiles / "Geeetech PLA Marble [Spoolman 2].json"
+        mine = self.profiles / "Geeetech PLA Marble.json"
         mine.write_text('{"name": "mine", "inherits": "Generic PLA @System"}')
         report = self.syncer().sync()
         self.assertEqual(json.loads(mine.read_text())["name"], "mine")
@@ -533,35 +533,35 @@ class SharedProfiles(Base):
 
     def test_filaments_with_same_profile_share_one(self):
         report = self.syncer().sync()
-        self.assertEqual(sorted(report.created), ["JAYO PLA+ [Spoolman]", "eSun Black [Spoolman 9]"])
-        p = self.profile("JAYO PLA+ [Spoolman]")
+        self.assertEqual(sorted(report.created), ["JAYO PLA+", "eSun Black"])
+        p = self.profile("JAYO PLA+")
         self.assertEqual(p["filament_id"], "SPOOLMAN_4")
         self.assertEqual(p["filament_type"], ["PLA"])
         self.assertIn(sf.SHARE_FIELD, report.fields_added)
 
     def test_saved_edit_goes_to_every_member(self):
         self.syncer().sync()
-        path = self.profiles / "JAYO PLA+ [Spoolman].json"
+        path = self.profiles / "JAYO PLA+.json"
         p = json.loads(path.read_text())
         p["nozzle_temperature"] = ["205"]
         path.write_text(json.dumps(p))
-        self.syncer().push_saved("JAYO PLA+ [Spoolman]")
+        self.syncer().push_saved("JAYO PLA+")
         self.assertEqual(sorted(fid for fid, _ in self.spoolman.patches), [4, 7])
 
     def test_leaving_the_group_splits_the_profile(self):
         self.syncer().sync()
         self.spoolman.data[1]["filament"]["extra"][sf.SHARE_FIELD] = '""'
         report = self.syncer().sync()
-        self.assertEqual(report.created, ["JAYO Red [Spoolman 7]"])
-        self.assertTrue((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
+        self.assertEqual(report.created, ["JAYO Red"])
+        self.assertTrue((self.profiles / "JAYO PLA+.json").exists())
 
     def test_ungrouping_everything_removes_the_shared_profile(self):
         self.syncer().sync()
         for spool in self.spoolman.data:
             spool["filament"]["extra"][sf.SHARE_FIELD] = '""'
         report = self.syncer().sync()
-        self.assertEqual(report.removed, ["JAYO PLA+ [Spoolman]"])
-        self.assertFalse((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
+        self.assertEqual(report.removed, ["JAYO PLA+"])
+        self.assertFalse((self.profiles / "JAYO PLA+.json").exists())
 
     def test_spool_follows_slot_colour_within_the_group(self):
         black = {"id": 4, "color_hex": "000000", "extra": {sf.SHARE_FIELD: '"JAYO PLA+"'}}
@@ -598,20 +598,37 @@ class SpoolProfiles(Base):
     def test_names(self):
         spool = {"id": 4, "remaining_weight": 531.1, "filament": {"name": "Black", "material": "PLA+",
                                                                    "vendor": {"name": "JAYO"}}}
-        self.assertEqual(sf.spool_preset_name(spool), "JAYO PLA+ Black #4 · 550 g")
+        self.assertEqual(sf.spool_preset_name(spool), "JAYO PLA+ Black · 550 g")
         spool["filament"]["name"], spool["remaining_weight"] = "ePLA+HS White", 0.0
-        self.assertEqual(sf.spool_preset_name(spool), "JAYO ePLA+HS White #4 · 0 g")
+        self.assertEqual(sf.spool_preset_name(spool), "JAYO ePLA+HS White · 0 g")
         spool["filament"]["name"], spool["remaining_weight"] = "JAYO Black", None
-        self.assertEqual(sf.spool_preset_name(spool), "PLA+ JAYO Black #4")
+        self.assertEqual(sf.spool_preset_name(spool), "PLA+ JAYO Black")
+
+    def test_no_spoolman_ids_in_names(self):
+        for name in self.syncer().sync().created:
+            self.assertNotRegex(name, r"#\d|Spoolman")  # no duplicates here, so no ids
+
+    def test_spools_with_the_same_name_get_their_id(self):
+        # Two red spools with 1100 g left: only those two get the spool id, and keep it.
+        self.spoolman.data[1]["remaining_weight"] = 1090.0
+        self.syncer().sync()
+        self.assertEqual(self.profile("JAYO PLA+ Red #7 · 1100 g")["filament_id"], "SPOOLMAN_S7")
+        self.assertEqual(self.profile("JAYO PLA+ Red #18 · 1100 g")["filament_id"], "SPOOLMAN_S18")
+        self.assertTrue((self.profiles / "JAYO PLA+ Black · 550 g.json").exists())
+        self.assertEqual(self.syncer().sync(live=True).renamed, [])
+
+    def test_system_preset_name_is_not_taken(self):
+        targets = sf.unique_names([sf.Target("3", "Generic PLA", "SPOOLMAN_3", {}, [])], {"Generic PLA"})
+        self.assertEqual(targets[0].name, "Generic PLA #3")
 
     def test_one_profile_per_spool(self):
         report = self.syncer().sync()
-        self.assertEqual(sorted(report.created), ["JAYO PLA+ Black #4 · 550 g", "JAYO PLA+ Red #18 · 1100 g",
-                                                  "JAYO PLA+ Red #7 · 400 g"])
-        p = self.profile("JAYO PLA+ Red #7 · 400 g")
+        self.assertEqual(sorted(report.created), ["JAYO PLA+ Black · 550 g", "JAYO PLA+ Red · 1100 g",
+                                                  "JAYO PLA+ Red · 400 g"])
+        p = self.profile("JAYO PLA+ Red · 400 g")
         self.assertEqual(p["filament_id"], "SPOOLMAN_S7")
         self.assertEqual(p["default_filament_colour"], ["#FF0000"])
-        self.assertEqual(p["filament_settings_id"], ["JAYO PLA+ Red #7 · 400 g"])
+        self.assertEqual(p["filament_settings_id"], ["JAYO PLA+ Red · 400 g"])
 
     def test_grams_change_renames_only_when_live(self):
         self.syncer().sync()
@@ -620,10 +637,10 @@ class SpoolProfiles(Base):
         self.assertEqual((report.renamed, report.changed), ([], False))
         self.assertEqual(self.renames, [])
         report = self.syncer().sync(live=True)
-        self.assertEqual(report.renamed, ["JAYO PLA+ Red #7 · 400 g → JAYO PLA+ Red #7 · 300 g"])
-        self.assertEqual(self.renames, [("JAYO PLA+ Red #7 · 400 g", "JAYO PLA+ Red #7 · 300 g")])
-        self.assertFalse((self.profiles / "JAYO PLA+ Red #7 · 400 g.json").exists())
-        self.assertEqual(self.profile("JAYO PLA+ Red #7 · 300 g")["filament_settings_id"], ["JAYO PLA+ Red #7 · 300 g"])
+        self.assertEqual(report.renamed, ["JAYO PLA+ Red · 400 g → JAYO PLA+ Red · 300 g"])
+        self.assertEqual(self.renames, [("JAYO PLA+ Red · 400 g", "JAYO PLA+ Red · 300 g")])
+        self.assertFalse((self.profiles / "JAYO PLA+ Red · 400 g.json").exists())
+        self.assertEqual(self.profile("JAYO PLA+ Red · 300 g")["filament_settings_id"], ["JAYO PLA+ Red · 300 g"])
         self.assertEqual(self.syncer().sync(live=True).changed, False)
 
     def test_stale_names_are_counted_for_the_startup_hint(self):
@@ -637,8 +654,8 @@ class SpoolProfiles(Base):
         self.spoolman.data[1]["remaining_weight"] = 300.2
         report = self.syncer(rename_ok=False).sync(live=True)
         self.assertEqual(report.renamed, [])
-        self.assertTrue((self.profiles / "JAYO PLA+ Red #7 · 400 g.json").exists())
-        self.assertFalse((self.profiles / "JAYO PLA+ Red #7 · 300 g.json").exists())
+        self.assertTrue((self.profiles / "JAYO PLA+ Red · 400 g.json").exists())
+        self.assertFalse((self.profiles / "JAYO PLA+ Red · 300 g.json").exists())
 
     def test_small_use_keeps_the_name(self):
         self.syncer().sync()
@@ -647,21 +664,21 @@ class SpoolProfiles(Base):
 
     def test_edit_of_one_spool_reaches_its_siblings(self):
         self.syncer().sync()
-        path = self.profiles / "JAYO PLA+ Red #7 · 400 g.json"
+        path = self.profiles / "JAYO PLA+ Red · 400 g.json"
         p = json.loads(path.read_text())
         p["nozzle_temperature"] = ["205"]
         path.write_text(json.dumps(p))
         report = self.syncer().sync()
         self.assertEqual(sorted(fid for fid, _ in self.spoolman.patches), [4, 7])  # the whole shared profile
-        self.assertEqual(self.profile("JAYO PLA+ Black #4 · 550 g")["nozzle_temperature"], ["205"])
-        self.assertEqual(self.profile("JAYO PLA+ Red #18 · 1100 g")["nozzle_temperature"], ["205"])
-        self.assertEqual(self.profile("JAYO PLA+ Red #7 · 400 g")["nozzle_temperature"], ["205"])
-        self.assertIn("JAYO PLA+ Black #4 · 550 g", report.updated)
+        self.assertEqual(self.profile("JAYO PLA+ Black · 550 g")["nozzle_temperature"], ["205"])
+        self.assertEqual(self.profile("JAYO PLA+ Red · 1100 g")["nozzle_temperature"], ["205"])
+        self.assertEqual(self.profile("JAYO PLA+ Red · 400 g")["nozzle_temperature"], ["205"])
+        self.assertIn("JAYO PLA+ Black · 550 g", report.updated)
 
     def test_archived_spool_profile_removed(self):
         self.syncer().sync()
         self.spoolman.data[2]["archived"] = True
-        self.assertEqual(self.syncer().sync().removed, ["JAYO PLA+ Red #18 · 1100 g"])
+        self.assertEqual(self.syncer().sync().removed, ["JAYO PLA+ Red · 1100 g"])
 
     def test_spool_profile_names_its_spool_in_gcode(self):
         spools = [{"id": 7, "filament": {"id": 7}, "last_used": "2026-12-11T10:00:00"},

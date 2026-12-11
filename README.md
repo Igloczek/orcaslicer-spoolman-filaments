@@ -1,26 +1,23 @@
-<img src="assets/icon.png" alt="" width="128" align="right">
+<p align="center">
+  <img src="assets/icon.png" alt="Spoolman for OrcaSlicer" width="160">
+</p>
 
-# Spoolman for OrcaSlicer
+<h1 align="center">Spoolman for OrcaSlicer</h1>
 
-**Your real spools, right in OrcaSlicer's filament list. With the grams left.**
+<p align="center">
+  <b>Your real spools, right in OrcaSlicer's filament list. With the grams left.</b>
+</p>
 
-Pick `JAYO PLA+ Black #4 · 550 g` in the sidebar and OrcaSlicer prints with
-that spool's tuned settings, and Moonraker books the filament to that spool.
-No copying flow ratios between apps, no guessing which roll is on the
-printer, no "how much is left on this one?".
+Pick `JAYO PLA+ Black · 550 g` in the sidebar and OrcaSlicer prints with that
+spool's tuned settings, and Moonraker books the filament to that spool. No
+copying flow ratios between apps, no guessing which roll is on the printer,
+no "how much is left on this one?".
 
-<img src="assets/screenshots/sidebar.png" alt="OrcaSlicer's filament selector showing a Spoolman spool with 3000 g left" width="440">
+<p align="center">
+  <img src="assets/screenshots/filament-list.png" alt="OrcaSlicer's filament list showing every Spoolman spool with the grams left" width="440">
+</p>
 
-A typical filament list once the plugin has synced:
-
-```text
-eSun PLA+ Bone White #16 · 3000 g
-eSun PLA+ White #17 · 3000 g
-JAYO PLA+ Black #4 · 550 g
-JAYO PLA+ Grey #18 · 800 g
-JAYO PLA+ Orange #6 · 400 g
-Professional Lab PETG Transparent #13 · 950 g
-```
+<p align="center"><i>Every spool you own, with what's left on it, one click away.</i></p>
 
 ## Why you'll like it
 
@@ -162,16 +159,17 @@ sync never overwrites them.
 <details>
 <summary>Preset names, and why the grams are rounded</summary>
 
-Spool presets are named `<vendor> <material> <filament> #<spool> · <grams> g`
+Spool presets are named `<vendor> <material> <filament> · <grams> g`
 with the grams rounded to 50 g, so a print renames a preset only once in a
-while. OrcaSlicer knows presets by name only, so a new name is a new preset:
+while. Two spools that would get the same name (same filament, same grams
+left) get their Spoolman id too: `JAYO PLA+ Grey #19 · 1100 g`. OrcaSlicer knows presets by name only, so a new name is a new preset:
 the plugin loads it, moves the filament slots over and deletes the old one.
 It can only do that from a sync you started, which is why **Sync Spoolman**
 keeps running after you start it. The sync at startup never renames; it
 tells you when names are out of date.
 
 Prefer one preset per filament? Set **One preset per** to *Filament* and get
-`SUNLU PLA Matte white [Spoolman 3]` instead. Printer lanes that report a
+`SUNLU PLA Matte white` instead. Printer lanes that report a
 Spoolman spool (e.g. AFC) can then pick the preset by its
 `filament_id = SPOOLMAN_<filament id>` on OrcaSlicer builds with Spoolman
 lane matching.
@@ -183,7 +181,7 @@ lane matching.
 
 Filaments with the same **Orca: Profile** value in Spoolman share their
 settings. Saving one of their presets writes the change to all of them. In
-per-filament mode they share a single preset named `<value> [Spoolman]`.
+per-filament mode they share a single preset named after that value.
 Clear the field to give a filament its own settings again.
 
 </details>

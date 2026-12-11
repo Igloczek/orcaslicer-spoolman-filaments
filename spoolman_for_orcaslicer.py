@@ -10,7 +10,7 @@
 """Spoolman for OrcaSlicer.
 
 Every active Spoolman spool becomes an OrcaSlicer filament preset named after
-the spool and the filament left ("JAYO PLA+ Black #4 · 550 g"), so the
+the spool and the filament left ("JAYO PLA+ Black · 550 g"), so the
 sidebar's own filament list is the spool picker. Presets start from the
 closest OrcaSlicer system profile, take Spoolman's data and "orca_<setting>"
 extra fields, and write settings edited in OrcaSlicer back to Spoolman.
@@ -350,6 +350,9 @@ class Catalog:
     filaments: list[SystemFilament]
     config_of: Callable[[str], dict[str, str]]
 
+    def names(self) -> set[str]:
+        return {f.name for f in self.filaments}
+
 
 def closest_system_profile(catalog: Catalog, filament: dict, material: str) -> str | None:
     """Same material, the filament's vendor if OrcaSlicer has it (else Generic), sharing the name's
@@ -396,13 +399,13 @@ def share_groups(filaments: dict[int, dict]) -> dict[str, list[dict]]:
 
 
 def spool_preset_name(spool: dict) -> str:
-    """'<vendor> <material> <name> #<spool> · <grams left> g', e.g. 'JAYO PLA+ Black #4 · 550 g'."""
+    """'<vendor> <material> <name> · <grams left> g', e.g. 'JAYO PLA+ Black · 550 g'."""
     filament = spool.get("filament") or {}
     vendor, material, name = vendor_of(filament), str(filament.get("material") or ""), str(filament.get("name") or "")
     parts = [] if vendor and name.lower().startswith(vendor.lower()) else [vendor]
     if material and material.lower() not in name.lower():
         parts.append(material)
-    label = f"{safe_name(' '.join(parts + [name])) or 'Spool'} #{int(spool['id'])}"
+    label = safe_name(' '.join(parts + [name])) or "Spool"
     grams = spool.get("remaining_weight")
     if isinstance(grams, (int, float)):
         label += f" · {max(0, round(grams / GRAM_STEP) * GRAM_STEP)} g"
@@ -410,15 +413,31 @@ def spool_preset_name(spool: dict) -> str:
 
 
 def filament_preset_name(group: list[dict]) -> str:
-    """'<label> [Spoolman]' for shared settings, else '<vendor> <name> [Spoolman <id>]'."""
+    """The Orca: Profile value for shared settings, else '<vendor> <name>'."""
     label = shared_label(group[0])
     if label:
-        return f"{label} [Spoolman]"
+        return safe_name(label) or "Filament"
     filament = group[0]
     vendor, name = vendor_of(filament), filament.get("name") or f"Filament {filament['id']}"
     if vendor and not name.lower().startswith(vendor.lower()):
         name = f"{vendor} {name}"
-    return f"{safe_name(name) or 'Filament'} [Spoolman {int(filament['id'])}]"
+    return safe_name(name) or "Filament"
+
+
+def unique_names(targets: list["Target"], taken: set[str] = frozenset()) -> list["Target"]:
+    """OrcaSlicer knows presets by name only. Names that two presets would share (two spools of one
+    filament with the same grams left), or that a system preset already has (`taken`), get the
+    Spoolman id: 'JAYO PLA+ Grey #19 · 1100 g'."""
+    count: dict[str, int] = {}
+    for target in targets:
+        count[target.name.lower()] = count.get(target.name.lower(), 0) + 1
+    taken_lower = {t.lower() for t in taken}
+    for target in targets:
+        if count[target.name.lower()] > 1 or target.name.lower() in taken_lower:
+            tag = "#" + target.filament_id[len(ID_PREFIX):].lstrip("S")
+            target.name = (target.name.replace(" · ", f" {tag} · ", 1) if " · " in target.name
+                           else f"{target.name} {tag}")
+    return targets
 
 
 @dataclass
@@ -432,7 +451,11 @@ class Target:
     shares_with: list[int]
 
 
-def targets_for(spools: list[dict], per_spool: bool) -> list[Target]:
+def targets_for(spools: list[dict], per_spool: bool, taken: set[str] = frozenset()) -> list[Target]:
+    return unique_names(_targets(spools, per_spool), taken)
+
+
+def _targets(spools: list[dict], per_spool: bool) -> list[Target]:
     filaments: dict[int, dict] = {}
     for spool in spools:
         filament = spool.get("filament") or {}
@@ -692,7 +715,7 @@ class Syncer:
         if report.fields_added:
             fields = self.spoolman.fields()
         self.folder.mkdir(parents=True, exist_ok=True)
-        targets = targets_for(spools, self.per_spool)
+        targets = targets_for(spools, self.per_spool, self.catalog.names())
 
         # Edits saved in OrcaSlicer go to Spoolman first, so every preset sharing those settings
         # (other spools, other filaments with the same Orca: Profile) is built with them below.
