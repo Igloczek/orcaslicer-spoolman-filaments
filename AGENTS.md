@@ -8,8 +8,9 @@ A user installs one file, points it at Spoolman, and from then on picks spools i
 
 ## Working rules
 
-- The plugin is one file, `spoolman_for_orcaslicer.py`, with no dependencies beyond Python's standard library and OrcaSlicer's `orca` module. Keep it that way.
-- `scripts/verify` is the one verification entrypoint and runs what CI runs (ruff check, ruff format --check, unit tests). Push only locally green code; don't use CI as a test loop.
+- The plugin is the package in `src/spoolman_for_orcaslicer/`, with no dependencies beyond Python's standard library and OrcaSlicer's `orca` module. Keep it that way: OrcaSlicer installs it as one file, which `scripts/build.py` bundles into `dist/` (gitignored). Modules import each other's names unrenamed (`from .naming import Target`), and no two modules define the same top-level name; the build refuses both.
+- Only `orca_host`, `app` and `plugin` touch `orca`. Everything else stays plain Python, tested without OrcaSlicer.
+- `scripts/verify` is the one verification entrypoint and runs what CI runs (ruff check, ruff format --check, the tests, the build, and the tests again against the built file). Push only locally green code; don't use CI as a test loop.
 - Code changes go through a PR with a regression test. Red first: the test fails on `main` before the fix.
 - Support OrcaSlicer 2.5 and newer. Features that need 2.6 (live updates, the Spoolman tab) degrade quietly on 2.5.
 - Spoolman's API differs between releases (0.23 replaces a filament's `extra` on PATCH; newer releases merge it). Read, merge, then write.
@@ -33,8 +34,8 @@ News (a release, a request to test, closing) goes in a new comment; never edit a
 
 - 0.x until OrcaSlicer 2.6 ships and every feature is tested on it; then 1.0.0, which needs the maintainer.
 - A fix for a bug a user reported ships at once as a patch release.
-- A `Release X.Y.Z` PR sets the `# version = "..."` header and `version` in `pyproject.toml`, and adds a `CHANGELOG.md` section (`## X.Y.Z - YYYY-MM-DD`, `### Added` / `### Changed` / `### Fixed`, user language, credit reporters).
-- After it merges: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z` (never `--tags`, never move a pushed tag). `.github/workflows/release.yml` checks the versions, runs the tests and publishes the GitHub release with the plugin file and the changelog section as notes.
+- A `Release X.Y.Z` PR sets `version` in `pyproject.toml` (the build writes it into the plugin's header), and adds a `CHANGELOG.md` section (`## X.Y.Z - YYYY-MM-DD`, `### Added` / `### Changed` / `### Fixed`, user language, credit reporters).
+- After it merges: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z` (never `--tags`, never move a pushed tag). `.github/workflows/release.yml` checks the version, runs `scripts/verify` and publishes the GitHub release with the built plugin and the changelog section as notes.
 
 ## Dependencies
 

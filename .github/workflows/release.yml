@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag like v0.2.0 to publish a GitHub Release with the plugin file attached.
-# The tag must match the plugin's `# version` header and have a section in CHANGELOG.md.
+# Push a tag like v0.2.0 to publish a GitHub Release with the built plugin attached.
+# The tag must match the version in pyproject.toml and have a section in CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
@@ -17,12 +17,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Test
-        run: python -m unittest discover -s tests
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Verify and build
+        run: scripts/verify
       - name: Check version and changelog
         run: |
           version="${GITHUB_REF_NAME#v}"
-          header=$(sed -n 's/^# version = "\(.*\)"$/\1/p' spoolman_for_orcaslicer.py)
+          header=$(sed -n 's/^# version = "\(.*\)"$/\1/p' dist/spoolman_for_orcaslicer.py)
           project=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
           if [ "$header" != "$version" ] || [ "$project" != "$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME, plugin header $header, pyproject $project: they must match"
@@ -42,5 +43,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && { echo "::notice::$GITHUB_REF_NAME already released"; exit 0; }
-          gh release create "$GITHUB_REF_NAME" spoolman_for_orcaslicer.py \
+          gh release create "$GITHUB_REF_NAME" dist/spoolman_for_orcaslicer.py \
             --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

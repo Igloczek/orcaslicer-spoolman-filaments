@@ -100,7 +100,8 @@ What we don't do (yet): warn when a print needs more than the spool has left.
 computer can reach. For every feature, use an **OrcaSlicer 2.6 nightly
 build** (see below).
 
-1. Download [`spoolman_for_orcaslicer.py`](spoolman_for_orcaslicer.py).
+1. Download [`spoolman_for_orcaslicer.py`](https://github.com/Igloczek/spoolman-for-orcaslicer/releases/latest/download/spoolman_for_orcaslicer.py)
+   from the [latest release](https://github.com/Igloczek/spoolman-for-orcaslicer/releases/latest).
 2. In OrcaSlicer, open **Plugins**, install a plugin from a file, pick the
    file and enable it.
 3. The settings window opens. Enter your Spoolman address (e.g.
@@ -231,13 +232,18 @@ one, and it takes over your settings. Then disable the old one and switch
 
 ## Development
 
+The plugin is the package in `src/spoolman_for_orcaslicer/`. OrcaSlicer
+installs a plugin as a single file, so `scripts/build.py` bundles the package
+into `dist/spoolman_for_orcaslicer.py`, and every release ships that file.
+
 ```sh
-python3 -m unittest discover -s tests   # sync logic, no OrcaSlicer needed
-python3 dev/install.py                  # copy the plugin into OrcaSlicer's plugin folder
+scripts/verify          # lint, tests, build, and the tests again against the built file
+python3 dev/install.py  # build and copy the plugin into OrcaSlicer's plugin folder
 ```
 
-`spoolman_for_orcaslicer.py` is the whole plugin. Everything above the
-"OrcaSlicer glue" section is plain Python, tested in `tests/`.
+Only `orca_host`, `app` and `plugin` use OrcaSlicer's API; the rest is plain
+Python, tested in `tests/` without OrcaSlicer. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and license
 
