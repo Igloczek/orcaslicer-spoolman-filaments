@@ -51,9 +51,11 @@ An OrcaSlicer plugin that keeps one filament profile per
    (e.g. `http://192.168.1.50:7912`), check **Test connection**, then
    **Save and sync**.
 4. Allow network access to your Spoolman host when OrcaSlicer asks.
-5. New and changed profiles are loaded into the running OrcaSlicer (allow
-   the plugin to use OrcaSlicer's commands when asked). On builds without
-   that, restart OrcaSlicer when the sync report asks you to.
+5. New, changed and removed profiles are applied to the running OrcaSlicer
+   (allow the plugin to use OrcaSlicer's tools when asked). That needs an
+   OrcaSlicer build newer than 2.5.3 (a nightly build for now); on 2.5.3,
+   restart OrcaSlicer when the sync report asks you to. The settings window
+   says which case you're in.
 
 ## Use
 

@@ -569,6 +569,7 @@ class Report:
     fields_created: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     loaded: list[str] = field(default_factory=list)  # applied to the running OrcaSlicer already
+    restart_hint: str = ""
 
     @property
     def changed(self) -> bool:
@@ -588,7 +589,7 @@ class Report:
         if not lines:
             return "All filament profiles are up to date."
         if self.restart_needed:
-            lines.append("Restart OrcaSlicer to load the changed profiles.")
+            lines.append("Restart OrcaSlicer to load the changed profiles." + (f"\n{self.restart_hint}" if self.restart_hint else ""))
         return "\n\n".join(lines)
 
 
@@ -955,6 +956,8 @@ def run_sync(automatic: bool) -> None:
             report = Runtime.syncer().sync()
             log(report.summary())
             load_into_orca(report)
+            if report.restart_needed and not live_reload_available():
+                report.restart_hint = LIVE_RELOAD_NOTE
             if not automatic or report.changed or report.errors:
                 show(report.summary(), icon="warning" if report.errors else "info")
         except Exception as exc:
@@ -967,25 +970,59 @@ def run_sync(automatic: bool) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
+LIVE_RELOAD_NOTE = ("Loading synced profiles without a restart needs an OrcaSlicer build newer than 2.5.3 "
+                    "(a nightly build for now). On this version, restart OrcaSlicer after a sync that adds or "
+                    "removes profiles.")
+
+
+def live_reload_available() -> bool:
+    """True when this OrcaSlicer lets plugins call its preset commands (orca.host.tools)."""
+    tools = getattr(getattr(orca, "host", None), "tools", None)
+    return callable(getattr(tools, "call", None))
+
+
+def call_tool(name: str, args: dict) -> Any:
+    """Run an OrcaSlicer command and wait for it, if it outlives its reply."""
+    result = orca.host.tools.call(name, args)
+    if isinstance(result, dict) and result.get("status") == "running" and result.get("job"):
+        result = orca.host.tools.call("app_wait", {"for": "job", "job": result["job"]})
+    if isinstance(result, dict) and result.get("status") == "blocked_by_dialog":
+        raise SpoolmanError(f"{name} is waiting for a dialog")
+    return result
+
+
 def load_into_orca(report: Report) -> None:
     """Load new and updated profiles into the running OrcaSlicer, so no restart is needed.
 
-    Uses OrcaSlicer's own preset import (the File > Import > Import Configs path), which also
-    uploads them to the Orca cloud. Anything that fails to load waits for the next start.
+    Uses OrcaSlicer's own Import Configs (preset_import), which also uploads them to the Orca
+    cloud. The import reads a copy in the plugin's storage: importing the file OrcaSlicer would
+    write to would have it read and overwrite the same file. Anything that fails to load waits for
+    the next start.
     """
+    if not live_reload_available():
+        return
+    staging = Runtime.storage / "import"
+    staging.mkdir(parents=True, exist_ok=True)
     for name in report.created + report.updated:
         try:
-            path = profile_path(Runtime.profile_dir(), name)
-            orca.host.tools.call("preset_import", {"path": str(path), "on_conflict": "overwrite"})
+            source = profile_path(Runtime.profile_dir(), name)
+            copy = staging / source.name
+            copy.write_bytes(source.read_bytes())
+            try:
+                call_tool("preset_import", {"path": str(copy), "on_conflict": "overwrite"})
+            finally:
+                copy.unlink(missing_ok=True)
             report.loaded.append(name)
-        except Exception as exc:  # older builds without the command, or tools not allowed
+        except Exception as exc:  # tools not allowed, a dialog in the way...
             log(f"could not load {name!r} now, it loads at the next start: {exc}")
 
 
 def delete_from_orca(name: str) -> bool:
     """Delete a profile through OrcaSlicer, so it leaves the running app and the Orca cloud now."""
+    if not live_reload_available():
+        return False
     try:
-        orca.host.tools.call("preset_delete", {"type": "filament", "name": name})
+        call_tool("preset_delete", {"type": "filament", "name": name})
         return True
     except Exception as exc:
         log(f"could not delete {name!r} now, it goes at the next start: {exc}")
@@ -1019,6 +1056,7 @@ body { margin:0; padding:20px 24px; background:var(--bg); color:var(--fg);
   font:14px/1.45 system-ui, sans-serif; }
 h1 { font-size:18px; margin:0 0 4px; } p { color:var(--muted); margin:0 0 16px; }
 p.hint { margin:6px 0 0; font-size:12px; }
+p.note { margin:14px 0 0; font-size:12px; padding:8px 10px; border:1px solid var(--line); border-radius:6px; }
 label { display:block; font-weight:600; margin:14px 0 6px; }
 input[type=text] { width:100%; box-sizing:border-box; padding:8px 10px; border:1px solid var(--line);
   border-radius:6px; background:transparent; color:inherit; font:inherit; }
@@ -1039,6 +1077,7 @@ button.primary { background:var(--accent); border-color:var(--accent); color:#ff
 <input id="macro" type="text" placeholder="__DEFAULT_MACRO__" value="__MACRO__">
 <p class="hint">Needs <b>Spoolman active spool</b> selected in the print settings under Others &gt;
 Slicing Pipeline Plugin. <code>{id}</code> becomes the spool id.</p>
+__LIVE_NOTE__
 <div class="row">
   <button class="primary" id="save">Save and sync</button>
   <button id="test">Test connection</button>
@@ -1061,7 +1100,9 @@ def open_settings_window() -> None:
             .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else "")
             .replace("__ACTIVE__", "checked" if settings["set_active_spool"] else "")
             .replace("__DEFAULT_MACRO__", escape(DEFAULT_MACRO, quote=True))
-            .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True)))
+            .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True))
+            .replace("__LIVE_NOTE__", "" if live_reload_available()
+                     else f'<p class="note">{escape(LIVE_RELOAD_NOTE)}</p>'))
     window = None
 
     def on_message(data):
@@ -1087,7 +1128,8 @@ def open_settings_window() -> None:
             window.close()
             run_sync(automatic=False)
 
-    window = orca.host.ui.create_window(html=html, title=f"{PLUGIN_NAME} Settings", width=560, height=500,
+    window = orca.host.ui.create_window(html=html, title=f"{PLUGIN_NAME} Settings", width=560,
+                                        height=500 if live_reload_available() else 580,
                                         on_message=on_message)
 
 
@@ -1170,8 +1212,12 @@ if orca is not None:
         def register_capabilities(self):
             # Syncs and saves run on background threads. Without the grant, starting the startup
             # sync timer from on_load (a worker thread) raises PermissionError and the load fails.
-            # tools: preset_import loads synced profiles into the running app.
-            orca.request_permissions(threading=True, tools=True)
+            # tools: preset_import/preset_delete apply a sync to the running app. Builds without
+            # the tools permission (or orca.host.tools) fall back to "restart OrcaSlicer".
+            try:
+                orca.request_permissions(threading=True, tools=True)
+            except TypeError:
+                orca.request_permissions(threading=True)
             orca.register_capability(SyncCapability)
             orca.register_capability(SettingsCapability)
             orca.register_capability(ActiveSpoolCapability)
