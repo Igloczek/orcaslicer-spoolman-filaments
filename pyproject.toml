@@ -1,6 +1,6 @@
 [project]
 name = "spoolman-for-orcaslicer"
-version = "0.2.0"
+version = "0.2.1"
 description = "Your Spoolman spools in OrcaSlicer's filament list, with grams left, settings synced both ways, and prints booked to the right spool"
 authors = [{ name = "Bartek Igielski" }]
 requires-python = ">=3.10"

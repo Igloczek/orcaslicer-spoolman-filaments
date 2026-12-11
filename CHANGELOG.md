@@ -2,6 +2,17 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## 0.2.1 - 2026-12-11
+
+Settings from Spoolman now really reach OrcaSlicer.
+
+### Fixed
+
+- **Synced settings show up after a sync.** The plugin saved its presets where OrcaSlicer doesn't load them, so after "Updated … restart OrcaSlicer" OrcaSlicer kept the old values, and edits saved in OrcaSlicer never went back to Spoolman. Presets now go where OrcaSlicer looks, and the copies earlier versions left behind are cleaned up on the first sync.
+- **The Spoolman tab works with a `user:password@` address.** The embedded page no longer contains your login, which some systems refuse to load; sign in when Spoolman asks.
+
+**Update:** download `spoolman_for_orcaslicer.py` below and install it in OrcaSlicer under **Plugins**, replacing the old one, then run **Sync Spoolman**. Your settings and presets stay.
+
 ## 0.2.0 - 2026-12-11
 
 The same plugin on a cleaner base: nothing changes in how it works.
