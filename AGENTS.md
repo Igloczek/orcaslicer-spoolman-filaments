@@ -108,7 +108,7 @@ Rules:
 - **Every brief carries the memory step.** Each brief `Chief of staff` writes, and each scheduled task's prompt, tells the thread to search project memory before guessing a fact or asking, and to record what it learned that is durable, with `iglo.memory prepare`, in its PR ("Project memory").
 - **Never wait on a PR you haven't looked at.** Before ending a turn, run `gh pr list -R Igloczek/spoolman-for-orcaslicer --state open` and read the threads you depend on.
 - **Threads settle themselves** (`thread_organize` `settle`) once their work is merged, released or handed off with nothing left to do.
-- **No sister project.** Unlike the Astro and Home Assistant repositories, this one has no sister `Chief of staff` to sync rules with. A maintainer rule that is clearly meant for all his repositories is still passed on to the assistant project.
+- **No sister project.** This repository has no sister project, so new maintainer rules go only into this `AGENTS.md`.
 
 ## GitHub communication
 
@@ -136,6 +136,6 @@ Every comment an agent posts starts with:
 ## Dependencies, vulnerabilities and upstream
 
 - **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)) opens weekly updates for the GitHub Actions (pinned to SHAs) and security updates. There are no runtime dependencies. The `PR review` thread reviews each Dependabot PR and merges it when `scripts/verify` passes on its head and the bump is a safe drop-in.
-- **Security**, in the daily sweep and the weekly run: `gh api repos/Igloczek/spoolman-for-orcaslicer/dependabot/alerts`, `.../code-scanning/alerts` and `.../secret-scanning/alerts`.
+- **Security**, in the daily sweep and the weekly run: `gh api repos/Igloczek/spoolman-for-orcaslicer/dependabot/alerts`, `.../code-scanning/alerts` and `.../secret-scanning/alerts`. Both also review what the plugin does with the Spoolman address, any credentials in it, and its network calls (`spoolman.py`): it contacts only the configured Spoolman address (no redirects followed, no other hosts), messages and logs show the address through `redact_url` so `user:password` never reaches a log, and only the `SYNCED` keys are read back from Spoolman's extra fields.
 - **Upstream watch**, daily: new OrcaSlicer releases and nightlies (`gh release list -R OrcaSlicer/OrcaSlicer`) and Spoolman releases (`gh release list -R Donkie/Spoolman`) in the last 24 hours. Read the changelog for anything that could affect us: the plugin API (`orca` module, plugin loading, the Pages and slicing-pipeline capabilities), preset files and the G-code footer the booking reads, Spoolman's REST API. Launch a build thread when a fix is needed or a new OrcaSlicer feature lets the plugin do more (in scope per "What matters"). OrcaSlicer 2.6 shipping starts the road to 1.0.0: tell the maintainer.
 - **No scheduled GitHub CI beyond CodeQL's weekly run.** Agents run these checks locally; the maintainer doesn't want failed-CI e-mails.
