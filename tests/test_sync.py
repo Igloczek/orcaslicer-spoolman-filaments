@@ -467,3 +467,61 @@ class SharedProfiles(Base):
         self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#ff0000"]), {0: 70})
         self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#00FF00"]), {0: 40})  # no match: last used
         self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools), {0: 40})
+
+
+def shared_spool(sid, fid, profile, colour, remaining=500.0, last_used=None):
+    data = spool(sid, fid, remaining, last_used)
+    data["filament"] = {"id": fid, "name": f"Colour {fid}", "material": "PLA+", "color_hex": colour,
+                        "vendor": {"name": "eSUN"}, "extra": {"orca_profile": json.dumps(profile)} if profile else {}}
+    return data
+
+
+class PickedSpool(unittest.TestCase):
+    """Choose Spool: a spool picked for a slot is the one the G-code names."""
+
+    def setUp(self):
+        # Spool 1 is the one on the printer but reads 0 g; spool 16 is a new spool of the same filament.
+        self.spools = [shared_spool(1, 8, "eSUN PLA+", "a88567", remaining=0, last_used="2026-12-11T14:31:12Z"),
+                       shared_spool(16, 8, "eSUN PLA+", "a88567", remaining=3000),
+                       shared_spool(17, 17, "eSUN PLA+", "ffffff", remaining=3000),
+                       shared_spool(20, 30, "", "000000", remaining=800)]
+
+    def test_pin_wins_over_the_guess(self):
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_8"], self.spools, ["#A88567"]), {0: 16})
+        pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_8"], self.spools, ["#A88567"], pins), {0: 1})
+
+    def test_pin_dropped_when_the_slot_holds_another_profile(self):
+        pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_30"], self.spools, None, pins), {0: 20})
+
+    def test_pin_dropped_when_the_spool_is_archived(self):
+        pins = {"1": {"spool": 99, "filament_id": "SPOOLMAN_8"}}
+        self.assertEqual(sf.pinned_spools(pins, ["SPOOLMAN_8"], self.spools), {})
+
+    def test_pins_per_slot(self):
+        pins = {"2": {"spool": 17, "filament_id": "SPOOLMAN_8"}, "1": {"spool": 20, "filament_id": "SPOOLMAN_30"},
+                "bad": {"spool": 1}}
+        self.assertEqual(sf.pinned_spools(pins, ["SPOOLMAN_30", "SPOOLMAN_8"], self.spools), {0: 20, 1: 17})
+
+    def test_choices_carry_the_shared_profile(self):
+        rows = {r["id"]: r for r in sf.spool_choices(self.spools)}
+        self.assertEqual(rows[17]["profile"], "eSUN PLA+ [Spoolman]")
+        self.assertEqual(rows[17]["filament_id"], "SPOOLMAN_8")  # the profile's lead filament
+        self.assertEqual(rows[17]["colour"], "#FFFFFF")
+        self.assertEqual(rows[20]["filament_id"], "SPOOLMAN_30")
+        self.assertEqual(rows[1]["remaining"], 0.0)
+
+    def test_choices_recent_first_then_by_id(self):
+        self.assertEqual([r["id"] for r in sf.spool_choices(self.spools)], [1, 16, 17, 20])
+        later = self.spools + [shared_spool(5, 30, "", "000000", last_used="2026-12-12T08:00:00Z")]
+        self.assertEqual([r["id"] for r in sf.spool_choices(later)][:2], [5, 1])
+
+    def test_pin_survives_in_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "print.gcode"
+            path.write_text(GCODE.replace("SPOOLMAN_3;GFL99", "SPOOLMAN_8"))
+            fake = type("S", (), {"active_spools": lambda _self: self.spools})()
+            pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
+            self.assertEqual(set(sf.set_active_spool_in_file(path, fake, sf.DEFAULT_MACRO, pins=pins)), {(0, 1)})
+            self.assertIn("SET_ACTIVE_SPOOL ID=1\n", path.read_text())

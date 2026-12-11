@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import queue
 import re
 import threading
 import time
@@ -798,12 +799,14 @@ def choose_spool(spools: list[dict], colour: str | None = None) -> dict | None:
 
 
 def spools_for_tools(filament_ids: list[str], spools: list[dict],
-                     colours: list[str] | None = None) -> dict[int, int]:
+                     colours: list[str] | None = None, pins: dict | None = None) -> dict[int, int]:
     """Tool index -> spool id, for every tool whose profile is a Spoolman filament profile.
 
     A profile's filament_id names its lead filament; every filament sharing that profile
-    (same orca_profile) offers its spools.
+    (same orca_profile) offers its spools. A spool picked in Choose Spool for a slot wins while
+    that slot still holds the profile it was picked for.
     """
+    pinned = pinned_spools(pins or {}, filament_ids, spools)
     filaments = {int(f["id"]): f for f in ((s.get("filament") or {}) for s in spools) if "id" in f}
     by_group: dict[str, list[dict]] = {}
     for spool in spools:
@@ -817,10 +820,61 @@ def spools_for_tools(filament_ids: list[str], spools: list[dict],
             continue
         key = group_key(filaments[fid]) if fid in filaments else str(fid)
         colour = colours[tool] if colours and tool < len(colours) else None
+        if tool in pinned:
+            chosen[tool] = pinned[tool]
+            continue
         spool = choose_spool(by_group.get(key, []), colour)
         if spool is not None:
             chosen[tool] = int(spool["id"])
     return chosen
+
+
+def pinned_spools(pins: dict, filament_ids: list[str], spools: list[dict]) -> dict[int, int]:
+    """Tool index -> spool id picked in Choose Spool, for slots that still hold the picked profile.
+
+    pins is {"<slot, 1-based>": {"spool": id, "filament_id": "SPOOLMAN_<n>"}}. A pin is dropped
+    when the slot now holds another profile or the spool was archived.
+    """
+    live = {int(s["id"]) for s in spools if "id" in s and not s.get("archived")}
+    chosen = {}
+    for slot, pin in pins.items():
+        try:
+            tool, spool_id = int(slot) - 1, int(pin.get("spool"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if 0 <= tool < len(filament_ids) and pin.get("filament_id") == filament_ids[tool] and spool_id in live:
+            chosen[tool] = spool_id
+    return chosen
+
+
+def spool_choices(spools: list[dict]) -> list[dict]:
+    """The spools Choose Spool lists, most recently used first, each with the profile it prints with."""
+    filaments = {int(f["id"]): f for f in ((s.get("filament") or {}) for s in spools) if "id" in f}
+    profiles = {key: (group_profile_name(members), f"{FILAMENT_ID_PREFIX}{int(members[0]['id'])}")
+                for key, members in group_filaments(filaments).items()}
+    rows = []
+    for spool in spools:
+        filament = spool.get("filament") or {}
+        if "id" not in filament or spool.get("archived"):
+            continue
+        profile, filament_id = profiles[group_key(filament)]
+        colour = str(filament.get("color_hex") or "").lstrip("#")[:6].upper()
+        remaining = spool.get("remaining_weight")
+        rows.append({
+            "id": int(spool["id"]),
+            "vendor": str((filament.get("vendor") or {}).get("name") or ""),
+            "name": str(filament.get("name") or ""),
+            "material": str(filament.get("material") or ""),
+            "colour": f"#{colour}" if len(colour) == 6 else "",
+            "last_used": str(spool.get("last_used") or ""),
+            "remaining": float(remaining) if isinstance(remaining, (int, float)) else None,
+            "weight": spool.get("initial_weight") or filament.get("weight"),
+            "profile": profile,
+            "filament_id": filament_id,
+        })
+    # ISO 8601 timestamps sort chronologically as text; never-used spools go last, by id.
+    used = sorted((r for r in rows if r["last_used"]), key=lambda r: r["last_used"], reverse=True)
+    return used + sorted((r for r in rows if not r["last_used"]), key=lambda r: r["id"])
 
 
 def clean_macro(macro: str) -> str:
@@ -877,7 +931,7 @@ def inject_active_spool(lines: list[str], tool_spools: dict[int, int], macro: st
 
 
 def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str, filament_ids: list[str] | None = None,
-                             colours: list[str] | None = None) -> list[tuple[int, int]]:
+                             colours: list[str] | None = None, pins: dict | None = None) -> list[tuple[int, int]]:
     """Add the active-spool macro to an exported G-code file in place."""
     # newline="" keeps the file's line endings as they are.
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
@@ -886,7 +940,7 @@ def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str, filamen
     if not any(spoolman_filament_id(i) is not None for i in ids):
         return []
     colours = colours or config_list_in_gcode(lines, FILAMENT_COLOUR_RE)
-    tool_spools = spools_for_tools(ids, spoolman.active_spools(), colours)
+    tool_spools = spools_for_tools(ids, spoolman.active_spools(), colours, pins)
     lines, inserted = inject_active_spool(lines, tool_spools, macro)
     if inserted:
         tmp = path.with_name(path.name + ".spoolman.tmp")
@@ -917,6 +971,17 @@ class Runtime:
     @classmethod
     def save_settings(cls, settings: dict) -> None:
         write_json(cls.storage / "settings.json", {**DEFAULT_SETTINGS, **settings})
+
+    @classmethod
+    def pins(cls) -> dict:
+        """Spools picked in Choose Spool, by 1-based filament slot."""
+        data = read_json(cls.storage / "pins.json") if cls.storage else None
+        return data if isinstance(data, dict) else {}
+
+    @classmethod
+    def save_pin(cls, slot: int, spool_id: int, filament_id: str) -> None:
+        write_json(cls.storage / "pins.json",
+                   {**cls.pins(), str(int(slot)): {"spool": int(spool_id), "filament_id": filament_id}})
 
     @classmethod
     def profile_dir(cls) -> Path:
@@ -988,6 +1053,8 @@ def call_tool(name: str, args: dict) -> Any:
         result = orca.host.tools.call("app_wait", {"for": "job", "job": result["job"]})
     if isinstance(result, dict) and result.get("status") == "blocked_by_dialog":
         raise SpoolmanError(f"{name} is waiting for a dialog")
+    if isinstance(result, dict) and (result.get("isError") or result.get("status") == "error"):
+        raise SpoolmanError(f"{name} failed: {result.get('error') or result.get('message') or result}")
     return result
 
 
@@ -1133,7 +1200,184 @@ def open_settings_window() -> None:
                                         on_message=on_message)
 
 
+CHOOSE_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#d0d7de;
+  --hover:#f3f4f6; --accent:#009688; --ok:#1a7f37; --bad:#cf222e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#2d2d31; --fg:#e6e6e6; --muted:#a0a4ab;
+  --line:#4a4d52; --hover:#38383d; --ok:#3fb950; --bad:#f85149; } }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif;
+  display:flex; flex-direction:column; height:100vh; }
+header { display:flex; gap:10px; align-items:center; padding:14px 18px 10px; }
+header input { flex:1; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
+  background:transparent; color:inherit; font:inherit; }
+header select { padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg);
+  color:inherit; font:inherit; }
+main { flex:1; overflow:auto; padding:0 8px; }
+table { width:100%; border-collapse:collapse; }
+th { position:sticky; top:0; background:var(--bg); text-align:left; font-size:12px; color:var(--muted);
+  font-weight:600; padding:6px 10px; border-bottom:1px solid var(--line); }
+td { padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:middle; }
+tr.spool { cursor:pointer; } tr.spool:hover td { background:var(--hover); }
+tr.empty td { opacity:.55; }
+.dot { width:26px; height:26px; border-radius:50%; border:1px solid var(--line); }
+.sub { color:var(--muted); font-size:12px; } .num { text-align:right; white-space:nowrap; }
+.pin { color:var(--accent); font-size:12px; font-weight:600; }
+footer { padding:10px 18px; min-height:1.4em; border-top:1px solid var(--line); }
+.ok { color:var(--ok); } .bad { color:var(--bad); }
+</style></head><body>
+<header><input id="q" type="search" placeholder="Search" autofocus>
+<select id="slot" hidden></select></header>
+<main><table><thead><tr><th></th><th>Filament</th><th>Material</th><th>Profile</th>
+<th class="num">Last used</th><th class="num">Weight</th></tr></thead><tbody id="rows">
+<tr><td colspan="6" class="sub">Loading spools…</td></tr></tbody></table></main>
+<footer id="status"></footer>
+<script>
+const $ = (id) => document.getElementById(id);
+let data = {spools: [], slots: [{slot: 1}], pins: {}};
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function status(text, ok) { const s = $("status"); s.textContent = text; s.className = ok ? "ok" : "bad"; }
+function kg(g) { return g >= 1000 ? (g / 1000).toFixed(g % 1000 ? 1 : 0) + "kg" : Math.round(g) + "g"; }
+function when(iso) {
+  if (!iso) return "Never";
+  const d = new Date(iso), days = Math.floor((Date.now() - d) / 864e5);
+  return days < 1 ? "Today" : days < 2 ? "Yesterday" : days < 30 ? days + " days ago" : d.toLocaleDateString();
+}
+function render() {
+  const q = $("q").value.trim().toLowerCase();
+  const pinned = {}; for (const [slot, pin] of Object.entries(data.pins || {})) pinned[pin.spool] = slot;
+  const rows = data.spools.filter((s) => !q ||
+    `#${s.id} ${s.vendor} ${s.name} ${s.material} ${s.profile}`.toLowerCase().includes(q));
+  $("rows").innerHTML = rows.map((s) => `<tr class="spool${s.remaining !== null && s.remaining <= 0 ? " empty" : ""}" data-id="${s.id}">
+    <td><div class="dot" style="background:${esc(s.colour || "transparent")}"></div></td>
+    <td><div class="sub">#${s.id} | ${esc(s.vendor)}</div>${esc(s.name)}
+      ${pinned[s.id] ? `<span class="pin">● slot ${esc(pinned[s.id])}</span>` : ""}</td>
+    <td>${esc(s.material)}</td><td class="sub">${esc(s.profile)}</td>
+    <td class="num">${esc(when(s.last_used))}</td>
+    <td class="num">${s.remaining === null ? "?" : Math.round(s.remaining) + "g"}${s.weight ? ` <span class="sub">/ ${kg(s.weight)}</span>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="6" class="sub">No spools.</td></tr>`;
+}
+$("rows").onclick = (e) => {
+  const tr = e.target.closest("tr.spool"); if (!tr) return;
+  status("Selecting…", true);
+  window.orca.postMessage({action: "pick", spool: Number(tr.dataset.id), slot: Number($("slot").value || 1)});
+};
+$("q").oninput = render;
+window.orca.onMessage((msg) => {
+  if (!msg) return;
+  if (msg.action === "data") {
+    data = msg;
+    const sel = $("slot");
+    sel.innerHTML = data.slots.map((s) => `<option value="${s.slot}">Slot ${s.slot}${s.preset ? ": " + esc(s.preset) : ""}</option>`).join("");
+    sel.hidden = data.slots.length < 2;
+    render();
+  }
+  if (msg.action === "status") status(msg.text, msg.ok);
+});
+window.orca.postMessage({action: "ready"});
+</script></body></html>"""
+
+
+def filament_slots() -> list[dict]:
+    """The physical filament slots, 1-based, with their profile; one slot when the app can't say."""
+    try:
+        listed = call_tool("filament_list", {}) if live_reload_available() else {}
+        slots = [{"slot": int(row["filament_slot"]), "preset": str(row.get("preset") or "")}
+                 for row in (listed or {}).get("filaments", []) if not row.get("mixed")]
+        return slots or [{"slot": 1}]
+    except Exception as exc:
+        log(f"filament_list failed: {exc}")
+        return [{"slot": 1}]
+
+
+def pick_spool(choice: dict, slot: int) -> str:
+    """Put the spool's profile and colour into the slot and pin the spool for the active-spool step."""
+    if live_reload_available():
+        call_tool("preset_select", {"type": "filament", "name": choice["profile"], "filament_slot": slot})
+        if choice["colour"]:
+            try:
+                call_tool("filament_set_colour", {"filament_slot": slot, "colour": choice["colour"]})
+            except Exception as exc:  # the profile is in; a colour that didn't stick is cosmetic
+                log(f"slot colour not set: {exc}")
+        done = f"Slot {slot}: spool #{choice['id']} {choice['vendor']} {choice['name']}"
+    else:
+        done = (f"Spool #{choice['id']} pinned to slot {slot}. Select {choice['profile']} in that slot; "
+                "this OrcaSlicer can't do it for the plugin (it needs a newer build).")
+    Runtime.save_pin(slot, choice["id"], choice["filament_id"])
+    return done
+
+
+def open_choose_window() -> None:
+    settings = Runtime.settings()
+    if not settings["spoolman_url"]:
+        open_settings_window()
+        return
+    choices: dict[int, dict] = {}
+    window = None
+    # Window callbacks run on the UI thread without the plugin's identity, and threads they start
+    # inherit none, so they can't call orca.host.tools. This worker is started from execute(),
+    # which has it; the callbacks only queue work for it.
+    jobs: queue.Queue = queue.Queue()
+
+    def worker():
+        while True:
+            try:
+                job = jobs.get(timeout=1800)
+            except queue.Empty:
+                return
+            if job is None:
+                return
+            job()
+
+    def load():
+        try:
+            rows = spool_choices(Spoolman(settings["spoolman_url"]).active_spools())
+            choices.clear()
+            choices.update({row["id"]: row for row in rows})
+            window.post({"action": "data", "spools": rows, "slots": filament_slots(), "pins": Runtime.pins()})
+        except Exception as exc:
+            window.post({"action": "status", "ok": False, "text": str(exc)})
+
+    def pick(spool_id: int, slot: int):
+        try:
+            choice = choices.get(spool_id)
+            if choice is None:
+                raise SpoolmanError(f"Spool #{spool_id} is gone; reopen Choose Spool.")
+            window.post({"action": "status", "ok": True, "text": pick_spool(choice, slot)})
+            time.sleep(0.8)
+            window.close()
+        except Exception as exc:
+            text = str(exc)
+            if "waiting for a dialog" in text:
+                text = "OrcaSlicer is asking about unsaved filament changes; answer it, then pick the spool again."
+            window.post({"action": "status", "ok": False, "text": text})
+
+    def on_message(data):
+        data = data if isinstance(data, dict) else {}
+        if data.get("action") == "ready":
+            jobs.put(load)
+        elif data.get("action") == "pick":
+            try:
+                spool_id, slot = int(data.get("spool")), max(1, int(data.get("slot") or 1))
+            except (TypeError, ValueError):
+                return
+            jobs.put(lambda: pick(spool_id, slot))
+
+    threading.Thread(target=worker, daemon=True).start()
+    window = orca.host.ui.create_window(html=CHOOSE_HTML, title="Choose Spool", width=820, height=600,
+                                        on_message=on_message, on_close=lambda *_: jobs.put(None))
+
+
 if orca is not None:
+    class ChooseSpoolCapability(orca.script.ScriptPluginCapabilityBase):
+        def get_name(self):
+            return "Choose Spool"
+
+        def execute(self):
+            Runtime.init_storage()
+            open_choose_window()
+            return orca.ExecutionResult.success("Choose Spool opened")
+
     class SyncCapability(orca.script.ScriptPluginCapabilityBase):
         def get_name(self):
             return "Sync Spoolman Filaments"
@@ -1196,7 +1440,8 @@ if orca is not None:
                 ids, colours = [], []
             try:
                 inserted = set_active_spool_in_file(Path(ctx.gcode_path), Spoolman(settings["spoolman_url"], timeout=5),
-                                                    clean_macro(settings["active_spool_macro"]), ids, colours)
+                                                    clean_macro(settings["active_spool_macro"]), ids, colours,
+                                                    Runtime.pins())
             except SpoolmanError as exc:
                 # Never block an export because Spoolman is down; the print just isn't tracked.
                 log(f"active spool not set: {exc}")
@@ -1218,6 +1463,7 @@ if orca is not None:
                 orca.request_permissions(threading=True, tools=True)
             except TypeError:
                 orca.request_permissions(threading=True)
+            orca.register_capability(ChooseSpoolCapability)
             orca.register_capability(SyncCapability)
             orca.register_capability(SettingsCapability)
             orca.register_capability(ActiveSpoolCapability)
