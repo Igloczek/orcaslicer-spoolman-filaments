@@ -1,0 +1,61 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#d0d7de;
+  --card:#f6f8fa; --accent:#009688; --ok:#1a7f37; --bad:#cf222e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#2d2d31; --fg:#e6e6e6; --muted:#a0a4ab;
+  --line:#4a4d52; --card:#36363b; --ok:#3fb950; --bad:#f85149; } }
+* { box-sizing:border-box; }
+body { margin:0; padding:22px 26px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+header { display:flex; gap:12px; align-items:center; margin-bottom:18px; }
+header svg { width:36px; height:36px; flex:none; }
+h1 { font-size:18px; margin:0; } header p { margin:2px 0 0; color:var(--muted); }
+section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:12px; }
+h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+label { display:block; font-weight:600; margin:10px 0 6px; } section > label:first-of-type { margin-top:0; }
+input[type=text], select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px;
+  background:var(--bg); color:inherit; font:inherit; }
+.check { display:flex; gap:8px; align-items:center; font-weight:400; margin:8px 0 0; }
+.hint { margin:6px 0 0; font-size:12px; color:var(--muted); }
+.row { display:flex; gap:8px; align-items:center; margin-top:16px; }
+button { padding:8px 14px; border-radius:6px; border:1px solid var(--line); background:transparent;
+  color:inherit; font:inherit; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+#status { margin-left:6px; } .ok { color:var(--ok); } .bad { color:var(--bad); }
+</style></head><body>
+<header>__ICON__<div><h1>Spoolman for OrcaSlicer</h1><p>Your spools in OrcaSlicer's filament list.</p></div></header>
+<section><h2>Spoolman</h2>
+<label for="url">Address</label>
+<input id="url" type="text" placeholder="http://192.168.1.50:7912" value="__URL__">
+<label class="check"><input id="startup" type="checkbox" __STARTUP__> Sync when OrcaSlicer starts</label>
+</section>
+<section><h2>Presets</h2>
+<label for="profiles">One preset per</label>
+<select id="profiles"><option value="spool" __SPOOL__>Spool, named with the filament left (pick spools in the filament list)</option>
+<option value="filament" __FILAMENT__>Filament (one preset for all its spools)</option></select>
+</section>
+<section><h2>Printing</h2>
+<label for="booking">Book filament used to the spool</label>
+<select id="booking">
+<option value="printer" __B_PRINTER__>Printer measures it: Klipper / Moonraker (exact)</option>
+<option value="estimate" __B_ESTIMATE__>Slicer's estimate, when the G-code is exported or sent (any printer)</option>
+<option value="off" __B_OFF__>Don't book</option></select>
+<div id="macro-row"><label for="macro">Command</label>
+<input id="macro" type="text" placeholder="__DEFAULT_MACRO__" value="__MACRO__">
+<p class="hint"><code>{id}</code> becomes the spool id.</p></div>
+<p class="hint">Turn on <b>Set active Spoolman spool</b> in the print settings under Others &gt; Slicing
+Pipeline Plugin. With the estimate, a G-code exported and then sent again is booked once.</p>
+</section>
+__NOTE__
+<div class="row"><button class="primary" id="save">Save and sync</button>
+<button id="test">Test connection</button><span id="status"></span></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const send = (action) => window.orca.postMessage({action, url: $("url").value, profiles: $("profiles").value,
+  sync_on_startup: $("startup").checked, booking: $("booking").value, active_spool_macro: $("macro").value});
+const macroRow = () => { $("macro-row").style.display = $("booking").value === "printer" ? "" : "none"; };
+$("booking").onchange = macroRow; macroRow();
+function status(text, ok) { const s = $("status"); s.textContent = text; s.className = ok ? "ok" : "bad"; }
+$("test").onclick = () => { status("Connecting…", true); send("test"); };
+$("save").onclick = () => send("save");
+window.orca.onMessage((msg) => { if (msg && msg.action === "status") status(msg.text, msg.ok); });
+</script></body></html>

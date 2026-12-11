@@ -1,4 +1,4 @@
-"""Copy the plugin into OrcaSlicer's local plugin folder (flatpak, native Linux or macOS).
+"""Build the plugin and copy it into OrcaSlicer's local plugin folder (flatpak, native Linux or macOS).
 
 OrcaSlicer loads it on its next start. Usage: python3 dev/install.py [orca-data-dir]
 """
@@ -7,7 +7,10 @@ import shutil
 import sys
 from pathlib import Path
 
-PLUGIN = Path(__file__).resolve().parents[1] / "spoolman_for_orcaslicer.py"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import build  # noqa: E402
+
 CANDIDATES = [
     Path.home() / ".var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer",  # flatpak
     Path.home() / ".config/OrcaSlicer",  # native Linux
@@ -23,10 +26,11 @@ def main() -> int:
         if data_dir is None:
             print("OrcaSlicer data folder not found; pass it as an argument.", file=sys.stderr)
             return 1
-    target = data_dir / "orca_plugins" / PLUGIN.name
+    plugin = build.build()
+    target = data_dir / "orca_plugins" / plugin.name
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(PLUGIN, target / PLUGIN.name)
-    print(f"Installed {target / PLUGIN.name}; restart OrcaSlicer.")
+    shutil.copyfile(plugin, target / plugin.name)
+    print(f"Installed {target / plugin.name}; restart OrcaSlicer.")
     return 0
 
 
