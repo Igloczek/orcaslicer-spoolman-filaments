@@ -1064,6 +1064,9 @@ if orca is not None:
     @orca.plugin
     class SpoolmanFilamentsPlugin(orca.base):
         def register_capabilities(self):
+            # Syncs and saves run on background threads. Without the grant, starting the startup
+            # sync timer from on_load (a worker thread) raises PermissionError and the load fails.
+            orca.request_permissions(threading=True)
             orca.register_capability(SyncCapability)
             orca.register_capability(SettingsCapability)
             orca.register_capability(ActiveSpoolCapability)
