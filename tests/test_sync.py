@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 from spoolman_for_orcaslicer.config import DEFAULT_MACRO, OURS, SHARE_FIELD
 from spoolman_for_orcaslicer.gcode import add_active_spool_to_file, split_list, spools_by_tool
 from spoolman_for_orcaslicer.naming import Target, filament_preset_name, spool_preset_name, unique_names
-from spoolman_for_orcaslicer.presets import preset_path, read_info
+from spoolman_for_orcaslicer.presets import filament_folder, preset_path, read_info
 from spoolman_for_orcaslicer.spoolman import Spoolman, SpoolmanError
 from spoolman_for_orcaslicer.sync import Syncer, upgrade_state
 from spoolman_for_orcaslicer.values import canonical
@@ -41,7 +42,7 @@ class Generate(Base):
 
     def test_new_profiles_have_no_info(self):
         self.syncer().sync()
-        self.assertEqual(list(self.profiles.glob("*.info")), [])
+        self.assertEqual(list(self.files.glob("*.info")), [])
 
     def test_second_sync_changes_nothing(self):
         self.syncer().sync()
@@ -58,7 +59,7 @@ class Generate(Base):
 class OrcaEdits(Base):
     def orca_saves(self, name, **changes):
         """What OrcaSlicer does on save: every value as a list, plus defaults it adds."""
-        path = self.profiles / f"{name}.json"
+        path = self.files / f"{name}.json"
         p = json.loads(path.read_text())
         for key, value in list(p.items()):
             if isinstance(value, str) and key not in OURS:
@@ -191,7 +192,7 @@ class OrcaCloud(Base):
     NAME = "Geeetech PLA Marble"
 
     def uploaded(self):
-        (self.profiles / f"{self.NAME}.info").write_text(
+        (self.files / f"{self.NAME}.info").write_text(
             "sync_info = \nuser_id = u1\nsetting_id = PCLOUD\nbase_id = \nupdated_time = 100\n"
         )
 
@@ -200,7 +201,7 @@ class OrcaCloud(Base):
         self.uploaded()
         self.spoolman.data[1]["filament"]["density"] = 1.3
         self.syncer().sync()
-        info = read_info(self.profiles / f"{self.NAME}.info")
+        info = read_info(self.files / f"{self.NAME}.info")
         self.assertEqual(info["sync_info"], "update")
         self.assertEqual(info["setting_id"], "PCLOUD")
         self.assertGreater(int(info["updated_time"]), 100)
@@ -211,14 +212,14 @@ class OrcaCloud(Base):
         self.spoolman.data[1]["archived"] = True
         report = self.syncer().sync()
         self.assertEqual(report.removed, [self.NAME])
-        self.assertFalse((self.profiles / f"{self.NAME}.json").exists())
-        self.assertEqual(read_info(self.profiles / f"{self.NAME}.info")["sync_info"], "delete")
+        self.assertFalse((self.files / f"{self.NAME}.json").exists())
+        self.assertEqual(read_info(self.files / f"{self.NAME}.info")["sync_info"], "delete")
 
     def test_removed_profile_written_back_by_orca_is_removed_again(self):
         self.syncer().sync()
         self.spoolman.data[1]["archived"] = True
         self.syncer().sync()
-        (self.profiles / f"{self.NAME}.json").write_text('{"filament_id": "SPOOLMAN_2"}')
+        (self.files / f"{self.NAME}.json").write_text('{"filament_id": "SPOOLMAN_2"}')
         self.assertEqual(self.syncer().sync().removed, [self.NAME])
         self.assertEqual(self.syncer().sync().removed, [])
 
@@ -226,17 +227,17 @@ class OrcaCloud(Base):
         self.syncer().sync()
         self.uploaded()
         self.spoolman.data[1]["filament"]["name"] = "Geeetech PLA Marble Grey"
-        new = self.profiles / "Geeetech PLA Marble Grey.json"
+        new = self.files / "Geeetech PLA Marble Grey.json"
         self.syncer().sync()  # no running app to follow: the name stays
         self.assertFalse(new.exists())
         syncer = self.syncer()
         syncer.rename_live = lambda old, name: True  # the app took the new profile and deleted the old
         self.assertEqual(syncer.sync(live=True).renamed, [f"{self.NAME} → Geeetech PLA Marble Grey"])
         self.assertTrue(new.exists())
-        self.assertFalse((self.profiles / f"{self.NAME}.json").exists())
+        self.assertFalse((self.files / f"{self.NAME}.json").exists())
         # A new cloud copy; the old one is marked for deletion should the app's delete not have run.
         self.assertFalse(new.with_suffix(".info").exists())
-        self.assertEqual(read_info(self.profiles / f"{self.NAME}.info")["sync_info"], "delete")
+        self.assertEqual(read_info(self.files / f"{self.NAME}.info")["sync_info"], "delete")
 
 
 class Security(Base):
@@ -255,13 +256,13 @@ class Security(Base):
             name = filament_preset_name([{"id": 5, "name": hostile, "vendor": {"name": ""}}])
             self.assertNotRegex(name, r'[\\/:*?"<>|\x00-\x1f]')
             path = preset_path(self.profiles, name)
-            self.assertEqual(path.parent, self.profiles)
+            self.assertEqual(path.parent, self.files)
         with self.assertRaises(SpoolmanError):
             preset_path(self.profiles, "../escape")
 
     def test_users_own_profile_with_the_same_name_is_left_alone(self):
         self.profiles.mkdir(parents=True)
-        mine = self.profiles / "Geeetech PLA Marble.json"
+        mine = self.profiles / "Geeetech PLA Marble.json"  # a user preset with a parent: folder root
         mine.write_text('{"name": "mine", "inherits": "Generic PLA @System"}')
         report = self.syncer().sync()
         self.assertEqual(json.loads(mine.read_text())["name"], "mine")
@@ -296,7 +297,7 @@ class SharedProfiles(Base):
 
     def test_saved_edit_goes_to_every_member(self):
         self.syncer().sync()
-        path = self.profiles / "JAYO PLA+.json"
+        path = self.files / "JAYO PLA+.json"
         p = json.loads(path.read_text())
         p["nozzle_temperature"] = ["205"]
         path.write_text(json.dumps(p))
@@ -308,7 +309,7 @@ class SharedProfiles(Base):
         self.spoolman.data[1]["filament"]["extra"][SHARE_FIELD] = '""'
         report = self.syncer().sync()
         self.assertEqual(report.created, ["JAYO Red"])
-        self.assertTrue((self.profiles / "JAYO PLA+.json").exists())
+        self.assertTrue((self.files / "JAYO PLA+.json").exists())
 
     def test_ungrouping_everything_removes_the_shared_profile(self):
         self.syncer().sync()
@@ -316,7 +317,7 @@ class SharedProfiles(Base):
             spool["filament"]["extra"][SHARE_FIELD] = '""'
         report = self.syncer().sync()
         self.assertEqual(report.removed, ["JAYO PLA+"])
-        self.assertFalse((self.profiles / "JAYO PLA+.json").exists())
+        self.assertFalse((self.files / "JAYO PLA+.json").exists())
 
     def test_spool_follows_slot_colour_within_the_group(self):
         black = {"id": 4, "color_hex": "000000", "extra": {SHARE_FIELD: '"JAYO PLA+"'}}
@@ -375,7 +376,7 @@ class SpoolProfiles(Base):
         self.syncer().sync()
         self.assertEqual(self.profile("JAYO PLA+ Red #7 · 1100 g")["filament_id"], "SPOOLMAN_S7")
         self.assertEqual(self.profile("JAYO PLA+ Red #18 · 1100 g")["filament_id"], "SPOOLMAN_S18")
-        self.assertTrue((self.profiles / "JAYO PLA+ Black · 550 g.json").exists())
+        self.assertTrue((self.files / "JAYO PLA+ Black · 550 g.json").exists())
         self.assertEqual(self.syncer().sync(live=True).renamed, [])
 
     def test_system_preset_name_is_not_taken(self):
@@ -401,7 +402,7 @@ class SpoolProfiles(Base):
         report = self.syncer().sync(live=True)
         self.assertEqual(report.renamed, ["JAYO PLA+ Red · 400 g → JAYO PLA+ Red · 300 g"])
         self.assertEqual(self.renames, [("JAYO PLA+ Red · 400 g", "JAYO PLA+ Red · 300 g")])
-        self.assertFalse((self.profiles / "JAYO PLA+ Red · 400 g.json").exists())
+        self.assertFalse((self.files / "JAYO PLA+ Red · 400 g.json").exists())
         self.assertEqual(self.profile("JAYO PLA+ Red · 300 g")["filament_settings_id"], ["JAYO PLA+ Red · 300 g"])
         self.assertEqual(self.syncer().sync(live=True).changed, False)
 
@@ -416,8 +417,8 @@ class SpoolProfiles(Base):
         self.spoolman.data[1]["remaining_weight"] = 300.2
         report = self.syncer(rename_ok=False).sync(live=True)
         self.assertEqual(report.renamed, [])
-        self.assertTrue((self.profiles / "JAYO PLA+ Red · 400 g.json").exists())
-        self.assertFalse((self.profiles / "JAYO PLA+ Red · 300 g.json").exists())
+        self.assertTrue((self.files / "JAYO PLA+ Red · 400 g.json").exists())
+        self.assertFalse((self.files / "JAYO PLA+ Red · 300 g.json").exists())
 
     def test_small_use_keeps_the_name(self):
         self.syncer().sync()
@@ -426,7 +427,7 @@ class SpoolProfiles(Base):
 
     def test_edit_of_one_spool_reaches_its_siblings(self):
         self.syncer().sync()
-        path = self.profiles / "JAYO PLA+ Red · 400 g.json"
+        path = self.files / "JAYO PLA+ Red · 400 g.json"
         p = json.loads(path.read_text())
         p["nozzle_temperature"] = ["205"]
         path.write_text(json.dumps(p))
@@ -454,6 +455,96 @@ class SpoolProfiles(Base):
             fake = type("S", (), {"spools": lambda _self: spools})()
             self.assertEqual(set(add_active_spool_to_file(path, fake, DEFAULT_MACRO)), {(0, 18)})
             self.assertIn("SET_ACTIVE_SPOOL ID=18\n", path.read_text())
+
+
+class OrcaFolders(Base):
+    """OrcaSlicer keeps a user preset without a parent in <filament folder>/base/ and loads that folder
+    first: a copy of the same name in the folder root is never loaded. Until 0.2.0 the plugin wrote to
+    the root, so its updates never reached OrcaSlicer."""
+
+    NAME = "Geeetech PLA Marble"
+
+    def stray(self, preset, age):
+        """A copy of a preset in the folder root, as earlier versions wrote it, `age` seconds old."""
+        path = self.profiles / f"{self.NAME}.json"
+        path.write_text(json.dumps(preset))
+        os.utime(path, (path.stat().st_mtime - age,) * 2)
+        return path
+
+    def test_presets_are_written_to_base(self):
+        self.syncer().sync()
+        self.assertTrue((self.files / f"{self.NAME}.json").exists())
+        self.assertEqual(list(self.profiles.glob("*.json")), [])
+
+    def test_edit_saved_in_orca_reaches_spoolman(self):
+        self.syncer().sync()
+        path = self.files / f"{self.NAME}.json"
+        p = json.loads(path.read_text())
+        p["filament_z_hop"] = ["0.4"]
+        path.write_text(json.dumps(p))
+        report = self.syncer().push_saved(self.NAME)
+        self.assertEqual(report.pushed, [f"{self.NAME}: filament_z_hop"])
+
+    def test_older_stray_copy_is_removed_and_base_kept(self):
+        self.syncer().sync()
+        base = self.files / f"{self.NAME}.json"
+        built = self.profile(self.NAME)
+        stray = self.stray({**built, "nozzle_temperature": ["999"]}, age=60)
+        report = self.syncer().sync()
+        self.assertFalse(stray.exists())
+        self.assertEqual(json.loads(base.read_text()), built)
+        self.assertEqual(report.pushed, [])
+
+    def test_newer_stray_copy_replaces_a_stale_base_copy(self):
+        self.syncer().sync()
+        base = self.files / f"{self.NAME}.json"
+        built = self.profile(self.NAME)
+        base.write_text(json.dumps({**built, "nozzle_temperature": ["180"]}))  # an older sync's value
+        base.with_suffix(".info").write_text(
+            "sync_info = \nuser_id = u1\nsetting_id = abc\nbase_id = \nupdated_time = 1\n"
+        )
+        os.utime(base, (base.stat().st_mtime - 120,) * 2)
+        stray = self.stray(built, age=0)
+        report = self.syncer().sync()
+        self.assertFalse(stray.exists())
+        self.assertEqual(self.profile(self.NAME), built)
+        self.assertEqual(report.pushed, [])  # the stale value is not taken for an edit
+        self.assertEqual(report.updated, [self.NAME])  # OrcaSlicer loads it again
+        self.assertEqual(read_info(base.with_suffix(".info"))["sync_info"], "update")
+
+    def test_stray_copy_without_base_copy_moves_with_its_info(self):
+        self.syncer().sync()
+        built = self.profile(self.NAME)
+        (self.files / f"{self.NAME}.json").unlink()
+        stray = self.stray(built, age=0)
+        stray.with_suffix(".info").write_text("setting_id = abc\n")
+        self.syncer().sync()
+        self.assertFalse(stray.exists())
+        self.assertFalse(stray.with_suffix(".info").exists())
+        self.assertEqual(read_info(self.files / f"{self.NAME}.info")["setting_id"], "abc")
+
+    def test_users_preset_in_the_root_is_never_moved(self):
+        self.profiles.mkdir(parents=True)
+        mine = self.profiles / "Mine.json"
+        mine.write_text('{"name": "Mine", "inherits": "Generic PLA @System"}')
+        self.syncer().sync()
+        self.assertTrue(mine.exists())
+        self.assertFalse((self.files / "Mine.json").exists())
+
+    def test_users_base_preset_with_the_same_name_is_left_alone(self):
+        self.files.mkdir(parents=True)
+        mine = self.files / f"{self.NAME}.json"
+        mine.write_text('{"name": "mine", "inherits": ""}')
+        report = self.syncer().sync()
+        self.assertEqual(json.loads(mine.read_text())["name"], "mine")
+        self.assertTrue(any("not a Spoolman one" in e for e in report.errors))
+
+    def test_filament_folder_of_any_user_preset(self):
+        user = Path("/data/user/u1")
+        self.assertEqual(filament_folder(str(user / "filament" / "X.json"), None), user / "filament")
+        self.assertEqual(filament_folder(str(user / "filament" / "base" / "X.json"), None), user / "filament")
+        self.assertEqual(filament_folder(str(user / "machine" / "base" / "P.json"), "filament"), user / "filament")
+        self.assertEqual(filament_folder(str(user / "process" / "Q.json"), "filament"), user / "filament")
 
 
 class Upgrade(unittest.TestCase):

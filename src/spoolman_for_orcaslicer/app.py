@@ -13,7 +13,7 @@ from .gcode import clean_macro
 from .log import log
 from .orca_host import can_drive_orca, message, notify, orca, run_command, system_catalog
 from .pages import ICON_INLINE, LIVE_NOTE, SETTINGS_HTML
-from .presets import preset_path
+from .presets import filament_folder, preset_path
 from .spoolman import Spoolman, SpoolmanError, normalize_url
 from .sync import Report, Syncer, upgrade_state
 
@@ -74,8 +74,7 @@ class Plugin:
             for name in collection.preset_names():
                 preset = collection.find_preset(name)
                 if preset is not None and preset.is_user() and preset.file:
-                    folder = Path(preset.file).parent
-                    return folder if sub is None else folder.parent / sub
+                    return filament_folder(preset.file, sub)
         return cls.storage.parents[2] / "user" / "default" / "filament"  # <data>/orca_plugins/plugin_data/<key>
 
     @classmethod

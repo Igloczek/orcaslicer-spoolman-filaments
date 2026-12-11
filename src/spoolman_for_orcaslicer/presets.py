@@ -116,20 +116,68 @@ def write_info(path: Path, info: dict[str, str]) -> None:
     )
 
 
+# OrcaSlicer keeps a user preset without a parent (every preset of this plugin) in this subfolder of
+# the user filament folder, and loads it first: a file of the same name in the folder itself is
+# never loaded.
+BASE_FOLDER = "base"
+
+
 def preset_path(folder: Path, name: str) -> Path:
-    """The file of a preset, refusing any name that would land outside the folder."""
-    path = folder / f"{name}.json"
-    if path.resolve().parent != folder.resolve():
+    """The file of a preset in the user filament folder, refusing any name that would land elsewhere."""
+    base = folder / BASE_FOLDER
+    path = base / f"{name}.json"
+    if path.resolve().parent != base.resolve():
         raise SpoolmanError(f"Refusing unsafe preset name {name!r}")
     return path
 
 
-def is_ours(path: Path) -> bool:
+def written_by_us(path: Path) -> bool:
     """True for a missing file or one this plugin wrote; never a preset the user made."""
     if not path.exists():
         return True
     data = read_json(path)
     return isinstance(data, dict) and str(data.get("filament_id", "")).startswith(ID_PREFIX)
+
+
+def is_ours(path: Path) -> bool:
+    """True when the plugin may write or remove this preset: no preset of the user's has its name,
+    neither in base/ nor in the folder root (OrcaSlicer would load one instead of the other)."""
+    root_copy = path.parent.parent / path.name if path.parent.name == BASE_FOLDER else path
+    return written_by_us(path) and written_by_us(root_copy)
+
+
+def move_preset(source: Path, target: Path) -> None:
+    """Move a preset file and its .info."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.replace(target)
+    if source.with_suffix(".info").exists():
+        source.with_suffix(".info").replace(target.with_suffix(".info"))
+
+
+def adopt_stray_presets(folder: Path) -> list[str]:
+    """Move the presets earlier versions wrote to the folder root into base/, where OrcaSlicer looks.
+
+    Where both copies exist, OrcaSlicer loaded the one in base/. The newer copy stays: a newer root
+    copy is the plugin's last update, which never reached OrcaSlicer; a newer base/ copy was saved in
+    OrcaSlicer, and the sync takes its edits as usual. Returns the names of the presets whose base/
+    copy was replaced: OrcaSlicer has to load them again."""
+    replaced = []
+    for stray in sorted(folder.glob("*.json")):
+        data = read_json(stray)
+        if not (isinstance(data, dict) and str(data.get("filament_id", "")).startswith(ID_PREFIX)):
+            continue  # the user's own preset
+        target = folder / BASE_FOLDER / stray.name
+        if not target.exists():
+            move_preset(stray, target)  # the copy OrcaSlicer loaded: nothing changes for it
+        elif not written_by_us(target):
+            continue  # a preset of the user's has this name in base/: leave both alone
+        elif stray.stat().st_mtime > target.stat().st_mtime:
+            save_preset(target, data)  # marks a cloud copy for upload
+            stray.unlink()
+            replaced.append(stray.stem)
+        else:
+            stray.unlink()
+    return replaced
 
 
 def remove_preset(path: Path) -> None:
@@ -145,6 +193,7 @@ def remove_preset(path: Path) -> None:
 
 
 def save_preset(path: Path, preset: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, preset)
     info_path = path.with_suffix(".info")
     info = read_info(info_path)
@@ -155,3 +204,12 @@ def save_preset(path: Path, preset: dict) -> None:
         # No .info: OrcaSlicer uploads it as new. A setting_id without sync_info would look
         # uploaded already, and the cloud sync would delete it as removed elsewhere.
         info_path.unlink(missing_ok=True)
+
+
+def filament_folder(preset_file: str, sub: str | None) -> Path:
+    """The user filament folder, from the file of any user preset: a filament one (sub None), or a
+    printer or process one (sub "filament"). Presets without a parent are in a base/ subfolder."""
+    folder = Path(preset_file).parent
+    if folder.name == "base":
+        folder = folder.parent
+    return folder if sub is None else folder.parent / sub
