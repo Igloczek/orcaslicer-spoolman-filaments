@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-PLUGIN = Path(__file__).resolve().parents[1] / "spoolman_filaments.py"
+PLUGIN = Path(__file__).resolve().parents[1] / "spoolman_for_orcaslicer.py"
 CANDIDATES = [
     Path.home() / ".var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer",  # flatpak
     Path.home() / ".config/OrcaSlicer",  # native Linux

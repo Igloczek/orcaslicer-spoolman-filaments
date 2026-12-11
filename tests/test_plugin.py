@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import spoolman_filaments as sf  # noqa: E402
+import spoolman_for_orcaslicer as sf  # noqa: E402
 
 
 def system(name, vendor, material, compatible=True, **config):
@@ -16,6 +16,9 @@ def system(name, vendor, material, compatible=True, **config):
             "filament_flow_ratio": "0.98", "filament_max_volumetric_speed": "12",
             "filament_start_gcode": '"; Filament gcode\\n"', "compatible_printers": "",
             "filament_retraction_length": "nil",
+            # A system profile names every retraction override, "nil" when it sets none.
+            **{k: "nil" for k in sf.SYNCED if k.startswith(("filament_retract", "filament_deretract",
+                                                             "filament_wipe", "filament_z_hop"))},
             "inherits": "", "filament_settings_id": f'"{name}"'}
     base.update(config)
     return sf.SystemFilament(name, vendor, material, compatible), base
@@ -52,25 +55,29 @@ class FakeSpoolman(sf.Spoolman):
 
     def __init__(self, filaments, fields=None):
         super().__init__("http://spoolman.test")
-        self.spools = [{"id": i + 1, "archived": False, "filament": f} for i, f in enumerate(filaments)]
-        self.fields = {k: {"key": k, "field_type": "float"} for k in (fields or [])}
+        self.data = [{"id": i + 1, "archived": False, "filament": f} for i, f in enumerate(filaments)]
+        self.field_defs = {k: {"key": k, "field_type": "float"} for k in (fields or [])}
         self.patches = []
 
     def request(self, method, path, body=None):
         if method == "GET" and path.startswith("/api/v1/spool"):
-            return copy.deepcopy([s for s in self.spools if not s["archived"]])
+            return copy.deepcopy([s for s in self.data if not s["archived"]])
         if method == "GET" and path == "/api/v1/field/filament":
-            return list(copy.deepcopy(self.fields).values())
+            return list(copy.deepcopy(self.field_defs).values())
         if method == "POST" and path.startswith("/api/v1/field/filament/"):
             key = path.rsplit("/", 1)[1]
-            self.fields[key] = {"key": key, **body}
-            return self.fields[key]
+            self.field_defs[key] = {"key": key, **body}
+            return self.field_defs[key]
+        if method == "GET" and path.startswith("/api/v1/filament/"):
+            fid = int(path.rsplit("/", 1)[1])
+            return copy.deepcopy(next(s["filament"] for s in self.data if s["filament"]["id"] == fid))
         if method == "PATCH" and path.startswith("/api/v1/filament/"):
+            # Like Spoolman 0.23: `extra` replaces the filament's extra fields as a whole.
             fid = int(path.rsplit("/", 1)[1])
             self.patches.append((fid, body["extra"]))
-            for spool in self.spools:
+            for spool in self.data:
                 if spool["filament"]["id"] == fid:
-                    spool["filament"].setdefault("extra", {}).update(body["extra"])
+                    spool["filament"]["extra"] = copy.deepcopy(body["extra"])
             return {}
         raise AssertionError(f"unexpected {method} {path}")
 
@@ -91,7 +98,7 @@ class Base(unittest.TestCase):
         self.tmp.cleanup()
 
     def syncer(self):
-        return sf.Syncer(self.spoolman, catalog(), self.profiles, self.state)
+        return sf.Syncer(self.spoolman, catalog(), self.profiles, self.state, per_spool=False)
 
     def profile(self, name):
         return json.loads((self.profiles / f"{name}.json").read_text())
@@ -99,7 +106,7 @@ class Base(unittest.TestCase):
 
 class ParentChoice(unittest.TestCase):
     def parent(self, vendor, name, material):
-        return sf.choose_parent(catalog(), {"name": name, "vendor": {"name": vendor}}, material)
+        return sf.closest_system_profile(catalog(), {"name": name, "vendor": {"name": vendor}}, material)
 
     def test_vendor_and_modifier(self):
         self.assertEqual(self.parent("SUNLU", "SUNLU pla matte white", "PLA"), "SUNLU PLA Matte @System")
@@ -111,17 +118,17 @@ class ParentChoice(unittest.TestCase):
         self.assertEqual(self.parent("Geeetech", "Geeetech PLA Marble", "PLA"), "Generic PLA @Elegoo Centauri")
 
     def test_material_in_parentheses(self):
-        self.assertEqual(sf.normalize_material("Flexible (TPU)"), "TPU")
+        self.assertEqual(sf.material_of({"material": "Flexible (TPU)"}), "TPU")
         self.assertEqual(self.parent("Keleidi", "Keleidi TPU 95A", "TPU"), "Generic TPU @System")
 
     def test_plus_material_falls_back_to_base_type(self):
-        self.assertEqual(sf.base_material("PLA+"), "PLA")
-        self.assertEqual(sf.base_material("PETG Plus"), "PETG")
-        self.assertEqual(sf.base_material("PLA"), "PLA")
-        profile, parent = sf.generate(catalog(), filament(8, "eSun", "PLA+ Bone White", "PLA+"), "2.5.0.0")
+        self.assertEqual(sf.without_plus("PLA+"), "PLA")
+        self.assertEqual(sf.without_plus("PETG Plus"), "PETG")
+        self.assertEqual(sf.without_plus("PLA"), "PLA")
+        profile, parent = sf.build_preset(catalog(), filament(8, "eSun", "PLA+ Bone White", "PLA+"), "P", "SPOOLMAN_1", "2.5.0.0")
         self.assertEqual(parent, "eSUN PLA+ @System")
         self.assertEqual(profile["filament_type"], ["PLA"])
-        _, parent = sf.generate(catalog(), filament(4, "JAYO", "PLA+ Black", "PLA+"), "2.5.0.0")
+        _, parent = sf.build_preset(catalog(), filament(4, "JAYO", "PLA+ Black", "PLA+"), "P", "SPOOLMAN_1", "2.5.0.0")
         self.assertEqual(parent, "Generic PLA @Elegoo Centauri")
 
     def test_unknown_material(self):
@@ -146,7 +153,7 @@ class Generate(Base):
         self.assertEqual(tpu["filament_max_volumetric_speed"], "3.2")
 
     def test_name_never_contains_at(self):
-        self.assertEqual(sf.profile_name({"id": 9, "name": "PLA @ home", "vendor": {"name": "Acme"}}),
+        self.assertEqual(sf.filament_preset_name([{"id": 9, "name": "PLA @ home", "vendor": {"name": "Acme"}}]),
                          "Acme PLA home [Spoolman 9]")
 
     def test_new_profiles_have_no_info(self):
@@ -156,13 +163,13 @@ class Generate(Base):
     def test_second_sync_changes_nothing(self):
         self.syncer().sync()
         report = self.syncer().sync()
-        self.assertFalse(report.restart_needed)
+        self.assertFalse(report.needs_restart)
         self.assertEqual(report.pushed, [])
 
     def test_creates_missing_spoolman_fields_once(self):
         report = self.syncer().sync()
-        self.assertIn("orca_filament_flow_ratio", report.fields_created)
-        self.assertEqual(self.syncer().sync().fields_created, [])
+        self.assertIn("orca_filament_flow_ratio", report.fields_added)
+        self.assertEqual(self.syncer().sync().fields_added, [])
 
 
 class OrcaEdits(Base):
@@ -171,7 +178,7 @@ class OrcaEdits(Base):
         path = self.profiles / f"{name}.json"
         p = json.loads(path.read_text())
         for key, value in list(p.items()):
-            if isinstance(value, str) and key not in sf.OWNED_KEYS:
+            if isinstance(value, str) and key not in sf.OURS:
                 p[key] = [sf.canonical(value) if not isinstance(sf.canonical(value), (int, float))
                           else value]
         p.update({k: [v] for k, v in changes.items()})
@@ -206,10 +213,86 @@ class OrcaEdits(Base):
 
     def test_spoolman_change_reaches_profile(self):
         self.syncer().sync()
-        self.spoolman.spools[1]["filament"]["extra"]["orca_filament_flow_ratio"] = '"0.9"'
+        self.spoolman.data[1]["filament"]["extra"]["orca_filament_flow_ratio"] = '"0.9"'
         report = self.syncer().sync()
         self.assertEqual(report.updated, ["Geeetech PLA Marble [Spoolman 2]"])
         self.assertEqual(self.profile("Geeetech PLA Marble [Spoolman 2]")["filament_flow_ratio"], ["0.9"])
+
+
+class Retraction(OrcaEdits):
+    """Filament retraction overrides live in Spoolman, so a filament brings its own."""
+    NAME = "Geeetech PLA Marble [Spoolman 2]"
+
+    def set_extra(self, fid, **values):
+        self.spoolman.data[fid - 1]["filament"]["extra"].update({f"orca_{k}": v for k, v in values.items()})
+
+    def test_fields_created_with_their_types(self):
+        self.syncer().sync()
+        defs = self.spoolman.field_defs
+        self.assertEqual(defs["orca_filament_z_hop"]["field_type"], "float")
+        self.assertEqual(defs["orca_filament_wipe"]["field_type"], "boolean")
+        self.assertEqual(defs["orca_filament_z_hop_types"]["field_type"], "choice")
+        self.assertEqual(defs["orca_filament_z_hop_types"]["choices"],
+                         ["Auto Lift", "Normal Lift", "Slope Lift", "Spiral Lift"])
+        self.assertFalse(defs["orca_filament_z_hop_types"]["multi_choice"])
+        self.assertEqual(defs["orca_filament_retract_before_wipe"]["unit"], "%")
+
+    def test_spoolman_values_reach_the_preset(self):
+        self.set_extra(2, filament_z_hop="0.4", filament_z_hop_types='"Spiral Lift"', filament_wipe="true",
+                       filament_wipe_distance="1.5", filament_retract_before_wipe="70",
+                       filament_deretraction_speed="25", filament_retraction_minimum_travel="2",
+                       filament_retract_when_changing_layer="false")
+        self.syncer().sync()
+        p = self.profile(self.NAME)
+        self.assertEqual(p["filament_z_hop"], ["0.4"])
+        self.assertEqual(p["filament_z_hop_types"], ["Spiral Lift"])
+        self.assertEqual(p["filament_wipe"], ["1"])
+        self.assertEqual(p["filament_wipe_distance"], ["1.5"])
+        self.assertEqual(p["filament_retract_before_wipe"], ["70%"])
+        self.assertEqual(p["filament_deretraction_speed"], ["25"])
+        self.assertEqual(p["filament_retraction_minimum_travel"], ["2"])
+        self.assertEqual(p["filament_retract_when_changing_layer"], ["0"])
+
+    def test_empty_field_is_no_override(self):
+        self.syncer().sync()
+        p = self.profile(self.NAME)
+        self.assertEqual(p["filament_retraction_length"], "nil")
+        self.assertEqual(p["filament_z_hop"], "nil")
+        self.assertEqual(p["filament_z_hop_types"], "nil")
+
+    def test_orca_edits_go_to_spoolman(self):
+        self.set_extra(2, filament_z_hop="0.4")
+        self.syncer().sync()
+        self.orca_saves(self.NAME, filament_retract_before_wipe="50%", filament_z_hop_types="Slope Lift",
+                        filament_wipe="1")
+        self.syncer().push_saved(self.NAME)
+        extra = self.spoolman.data[1]["filament"]["extra"]
+        self.assertEqual(extra["orca_filament_retract_before_wipe"], "50.0")
+        self.assertEqual(extra["orca_filament_z_hop_types"], '"Slope Lift"')
+        self.assertEqual(extra["orca_filament_wipe"], "true")
+        self.assertEqual(extra["orca_filament_z_hop"], "0.4")
+
+    def test_clearing_in_orca_clears_the_field(self):
+        self.set_extra(2, filament_z_hop="0.4")
+        self.syncer().sync()
+        self.orca_saves(self.NAME, filament_z_hop="nil")
+        self.syncer().push_saved(self.NAME)
+        self.assertNotIn("orca_filament_z_hop", self.spoolman.data[1]["filament"]["extra"])
+        self.syncer().sync()
+        self.assertEqual(sf.canonical(self.profile(self.NAME)["filament_z_hop"]), "nil")
+
+    def test_push_keeps_the_other_extra_fields(self):
+        # Spoolman 0.23 replaces `extra` on PATCH: the plugin must send the fields it didn't change too.
+        self.set_extra(2, filament_retraction_length="0.8", filament_retraction_speed="30")
+        self.spoolman.data[1]["filament"]["extra"]["notes_by_user"] = '"keep me"'
+        self.syncer().sync()
+        self.orca_saves(self.NAME, filament_z_hop="0.2")
+        self.syncer().push_saved(self.NAME)
+        extra = self.spoolman.data[1]["filament"]["extra"]
+        self.assertEqual(extra["orca_filament_retraction_length"], "0.8")
+        self.assertEqual(extra["orca_filament_retraction_speed"], "30")
+        self.assertEqual(extra["notes_by_user"], '"keep me"')
+        self.assertEqual(extra["orca_filament_z_hop"], "0.2")
 
 
 class OrcaCloud(Base):
@@ -222,7 +305,7 @@ class OrcaCloud(Base):
     def test_update_of_uploaded_profile_is_marked_for_upload(self):
         self.syncer().sync()
         self.uploaded()
-        self.spoolman.spools[1]["filament"]["density"] = 1.3
+        self.spoolman.data[1]["filament"]["density"] = 1.3
         self.syncer().sync()
         info = sf.read_info(self.profiles / f"{self.NAME}.info")
         self.assertEqual(info["sync_info"], "update")
@@ -232,7 +315,7 @@ class OrcaCloud(Base):
     def test_removed_uploaded_profile_is_deleted_from_cloud(self):
         self.syncer().sync()
         self.uploaded()
-        self.spoolman.spools[1]["archived"] = True
+        self.spoolman.data[1]["archived"] = True
         report = self.syncer().sync()
         self.assertEqual(report.removed, [self.NAME])
         self.assertFalse((self.profiles / f"{self.NAME}.json").exists())
@@ -240,25 +323,32 @@ class OrcaCloud(Base):
 
     def test_removed_profile_written_back_by_orca_is_removed_again(self):
         self.syncer().sync()
-        self.spoolman.spools[1]["archived"] = True
+        self.spoolman.data[1]["archived"] = True
         self.syncer().sync()
         (self.profiles / f"{self.NAME}.json").write_text('{"filament_id": "SPOOLMAN_2"}')
         self.assertEqual(self.syncer().sync().removed, [self.NAME])
         self.assertEqual(self.syncer().sync().removed, [])
 
-    def test_renamed_filament_keeps_cloud_identity(self):
+    def test_renamed_filament_is_renamed_where_the_app_follows(self):
         self.syncer().sync()
         self.uploaded()
-        self.spoolman.spools[1]["filament"]["name"] = "Geeetech PLA Marble Grey"
-        self.syncer().sync()
-        new = self.profiles / "Geeetech PLA Marble Grey [Spoolman 2]"
+        self.spoolman.data[1]["filament"]["name"] = "Geeetech PLA Marble Grey"
+        new = self.profiles / "Geeetech PLA Marble Grey [Spoolman 2].json"
+        self.syncer().sync()  # no running app to follow: the name stays
+        self.assertFalse(new.exists())
+        syncer = self.syncer()
+        syncer.rename_live = lambda old, name: True  # the app took the new profile and deleted the old
+        self.assertEqual(syncer.sync(live=True).renamed, [f"{self.NAME} → Geeetech PLA Marble Grey [Spoolman 2]"])
+        self.assertTrue(new.exists())
         self.assertFalse((self.profiles / f"{self.NAME}.json").exists())
-        self.assertEqual(sf.read_info(new.with_suffix(".info"))["setting_id"], "PCLOUD")
+        # A new cloud copy; the old one is marked for deletion should the app's delete not have run.
+        self.assertFalse(new.with_suffix(".info").exists())
+        self.assertEqual(sf.read_info(self.profiles / f"{self.NAME}.info")["sync_info"], "delete")
 
 
 class Security(Base):
     def test_only_known_settings_are_taken_from_spoolman(self):
-        self.spoolman.spools[1]["filament"]["extra"].update({
+        self.spoolman.data[1]["filament"]["extra"].update({
             "orca_filament_start_gcode": '"M104 S300"', "orca_filament_id": '"X"', "orca_inherits": '"Y"'})
         self.syncer().sync()
         p = self.profile("Geeetech PLA Marble [Spoolman 2]")
@@ -268,12 +358,12 @@ class Security(Base):
 
     def test_hostile_names_stay_in_the_profile_folder(self):
         for hostile in ("..\\..\\evil", "../../evil", "a:b*c?<d>|e", "x\x00y\nz", "...", ""):
-            name = sf.profile_name({"id": 5, "name": hostile, "vendor": {"name": ""}})
+            name = sf.filament_preset_name([{"id": 5, "name": hostile, "vendor": {"name": ""}}])
             self.assertNotRegex(name, r'[\\/:*?"<>|\x00-\x1f]')
-            path = sf.profile_path(self.profiles, name)
+            path = sf.preset_path(self.profiles, name)
             self.assertEqual(path.parent, self.profiles)
         with self.assertRaises(sf.SpoolmanError):
-            sf.profile_path(self.profiles, "../escape")
+            sf.preset_path(self.profiles, "../escape")
 
     def test_users_own_profile_with_the_same_name_is_left_alone(self):
         self.profiles.mkdir(parents=True)
@@ -281,11 +371,11 @@ class Security(Base):
         mine.write_text('{"name": "mine", "inherits": "Generic PLA @System"}')
         report = self.syncer().sync()
         self.assertEqual(json.loads(mine.read_text())["name"], "mine")
-        self.assertTrue(any("not a Spoolman Filaments profile" in e for e in report.errors))
+        self.assertTrue(any("not a Spoolman one" in e for e in report.errors))
 
     def test_credentials_are_sent_but_never_shown(self):
         client = sf.Spoolman("https://me:s3cret@spoolman.test:7912")
-        self.assertEqual(client.display_url, "https://spoolman.test:7912")
+        self.assertEqual(client.shown_url, "https://spoolman.test:7912")
         with self.assertRaises(sf.SpoolmanError) as ctx:
             sf.Spoolman("http://me:s3cret@127.0.0.1:9", timeout=1).request("GET", "/api/v1/info")
         self.assertNotIn("s3cret", str(ctx.exception))
@@ -305,9 +395,23 @@ class Values(unittest.TestCase):
         self.assertIsNone(sf.encode_extra({"field_type": "float"}, ["nil"]))
 
     def test_first_serialized(self):
-        self.assertEqual(sf.first_serialized('"PLA";"PETG"'), "PLA")
-        self.assertEqual(sf.first_serialized("PLA"), "PLA")
-        self.assertEqual(sf.first_serialized('"Generic"'), "Generic")
+        self.assertEqual(sf.first_value('"PLA";"PETG"'), "PLA")
+        self.assertEqual(sf.first_value("PLA"), "PLA")
+        self.assertEqual(sf.first_value('"Generic"'), "Generic")
+
+
+class Upgrade(unittest.TestCase):
+    def test_state_from_the_earlier_name_keeps_edits_detectable(self):
+        state = {"spool:4": {"name": "A", "generated": {"x": ["1"]}, "members": [4, 7]},
+                 "9": {"name": "B", "removed": True}}
+        self.assertEqual(sf.upgrade_state(state), {"spool:4": {"name": "A", "built": {"x": ["1"]}, "shares_with": [4, 7]},
+                                                   "9": {"name": "B", "removed": True}})
+
+    def test_split_list(self):
+        self.assertEqual(sf.split_list('["SPOOLMAN_S4", "GFL99"]'), ["SPOOLMAN_S4", "GFL99"])
+        self.assertEqual(sf.split_list('"#FF0000";"#00FF00"'), ["#FF0000", "#00FF00"])
+        self.assertEqual(sf.split_list(["a", '"b"']), ["a", "b"])
+        self.assertEqual(sf.split_list(None), [])
 
 
 if __name__ == "__main__":
@@ -339,58 +443,58 @@ class ChooseSpool(unittest.TestCase):
     def test_most_recently_used_wins(self):
         spools = [spool(1, 3, last_used="2026-11-01T10:00:00"), spool(2, 3, last_used="2026-12-01T10:00:00"),
                   spool(3, 3)]
-        self.assertEqual(sf.choose_spool(spools)["id"], 2)
+        self.assertEqual(sf.likeliest_spool(spools)["id"], 2)
 
     def test_empty_and_archived_spools_skipped(self):
         spools = [spool(1, 3, remaining=0, last_used="2026-12-10T10:00:00"),
                   spool(2, 3, archived=True, last_used="2026-12-11T10:00:00"),
                   spool(3, 3, last_used="2026-12-01T10:00:00")]
-        self.assertEqual(sf.choose_spool(spools)["id"], 3)
+        self.assertEqual(sf.likeliest_spool(spools)["id"], 3)
 
     def test_unused_spools_least_remaining_first(self):
-        self.assertEqual(sf.choose_spool([spool(1, 3, 1000), spool(2, 3, 250), spool(3, 3, None)])["id"], 2)
+        self.assertEqual(sf.likeliest_spool([spool(1, 3, 1000), spool(2, 3, 250), spool(3, 3, None)])["id"], 2)
 
     def test_all_empty_still_picks_one(self):
-        self.assertEqual(sf.choose_spool([spool(4, 3, 0)])["id"], 4)
+        self.assertEqual(sf.likeliest_spool([spool(4, 3, 0)])["id"], 4)
 
     def test_none(self):
-        self.assertIsNone(sf.choose_spool([spool(1, 3, archived=True)]))
+        self.assertIsNone(sf.likeliest_spool([spool(1, 3, archived=True)]))
 
 
 class ActiveSpool(unittest.TestCase):
     def test_filament_ids(self):
-        self.assertEqual(sf.parse_filament_ids("SPOOLMAN_3;GFL99"), ["SPOOLMAN_3", "GFL99"])
-        self.assertEqual(sf.parse_filament_ids('["SPOOLMAN_3", "GFL99"]'), ["SPOOLMAN_3", "GFL99"])
-        self.assertEqual(sf.parse_filament_ids(["SPOOLMAN_3"]), ["SPOOLMAN_3"])
-        self.assertEqual(sf.filament_ids_in_gcode(GCODE.splitlines()), ["SPOOLMAN_3", "GFL99"])
-        self.assertIsNone(sf.spoolman_filament_id("GFL99"))
-        self.assertIsNone(sf.spoolman_filament_id("SPOOLMAN_x"))
+        self.assertEqual(sf.split_list("SPOOLMAN_3;GFL99"), ["SPOOLMAN_3", "GFL99"])
+        self.assertEqual(sf.split_list('["SPOOLMAN_3", "GFL99"]'), ["SPOOLMAN_3", "GFL99"])
+        self.assertEqual(sf.split_list(["SPOOLMAN_3"]), ["SPOOLMAN_3"])
+        self.assertEqual(sf.option_in_gcode(GCODE.splitlines(), sf.FILAMENT_IDS), ["SPOOLMAN_3", "GFL99"])
+        self.assertIsNone(sf.filament_of_preset("GFL99"))
+        self.assertIsNone(sf.filament_of_preset("SPOOLMAN_x"))
 
     def test_tools_map_to_spools_by_filament(self):
         spools = [spool(7, 3), spool(8, 4)]
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4", "GFL99", "SPOOLMAN_3"], spools), {0: 8, 2: 7})
+        self.assertEqual(sf.spools_by_tool(["SPOOLMAN_4", "GFL99", "SPOOLMAN_3"], spools), {0: 8, 2: 7})
 
     def test_inject_after_filament_start_and_tool_changes(self):
-        lines, inserted = sf.inject_active_spool(GCODE.splitlines(keepends=True), {0: 7, 1: 9}, sf.DEFAULT_MACRO)
+        lines, inserted = sf.add_active_spool(GCODE.splitlines(keepends=True), {0: 7, 1: 9}, sf.DEFAULT_MACRO)
         text = "".join(lines)
         self.assertEqual(inserted, [(0, 7), (1, 9), (0, 7)])
         self.assertIn("; filament start gcode\n; >>> spoolman active spool\nSET_ACTIVE_SPOOL ID=7\n", text)
         self.assertIn("T1\n; >>> spoolman active spool\nSET_ACTIVE_SPOOL ID=9\n", text)
 
     def test_inject_without_markers_goes_before_first_layer(self):
-        lines, inserted = sf.inject_active_spool(["G28\n", ";LAYER_CHANGE\n", "G1 Z0.2\n"], {0: 7}, "SPOOL {id}")
-        self.assertEqual(lines, ["G28\n", sf.MARK_BEGIN + "\nSPOOL 7\n" + sf.MARK_END + "\n",
+        lines, inserted = sf.add_active_spool(["G28\n", ";LAYER_CHANGE\n", "G1 Z0.2\n"], {0: 7}, "SPOOL {id}")
+        self.assertEqual(lines, ["G28\n", sf.BLOCK_BEGIN + "\nSPOOL 7\n" + sf.BLOCK_END + "\n",
                                  ";LAYER_CHANGE\n", "G1 Z0.2\n"])
         self.assertEqual(inserted, [(0, 7)])
 
     def test_inject_is_idempotent(self):
-        lines, _ = sf.inject_active_spool(GCODE.splitlines(keepends=True), {0: 7}, sf.DEFAULT_MACRO)
-        again, inserted = sf.inject_active_spool(lines, {0: 7}, sf.DEFAULT_MACRO)
+        lines, _ = sf.add_active_spool(GCODE.splitlines(keepends=True), {0: 7}, sf.DEFAULT_MACRO)
+        again, inserted = sf.add_active_spool(lines, {0: 7}, sf.DEFAULT_MACRO)
         self.assertEqual(inserted, [])
         self.assertEqual(again, lines)
 
     def test_crlf_kept(self):
-        lines, _ = sf.inject_active_spool(["; filament start gcode\r\n", "G1\r\n"], {0: 7}, sf.DEFAULT_MACRO)
+        lines, _ = sf.add_active_spool(["; filament start gcode\r\n", "G1\r\n"], {0: 7}, sf.DEFAULT_MACRO)
         self.assertTrue(all(line.endswith("\r\n") for line in "".join(lines).splitlines(keepends=True)))
 
     def test_clean_macro(self):
@@ -400,12 +504,12 @@ class ActiveSpool(unittest.TestCase):
 
     def test_file_round_trip(self):
         spoolman = FakeSpoolman([filament(3, "eSUN", "PLA+ white", "PLA")])
-        spoolman.spools.append({"id": 2, "archived": False, "filament": spoolman.spools[0]["filament"],
+        spoolman.data.append({"id": 2, "archived": False, "filament": spoolman.data[0]["filament"],
                                 "remaining_weight": 800, "last_used": "2026-12-11T10:00:00"})
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "print.gcode"
             path.write_text(GCODE)
-            self.assertEqual(sf.set_active_spool_in_file(path, spoolman, sf.DEFAULT_MACRO), [(0, 2), (0, 2)])
+            self.assertEqual(sf.add_active_spool_to_file(path, spoolman, sf.DEFAULT_MACRO), [(0, 2), (0, 2)])
             self.assertIn("SET_ACTIVE_SPOOL ID=2", path.read_text())
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["print.gcode"])
 
@@ -414,8 +518,8 @@ class ActiveSpool(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "print.gcode"
             path.write_text("; filament start gcode\n; filament_ids = GFL99\n")
-            self.assertEqual(sf.set_active_spool_in_file(path, spoolman, sf.DEFAULT_MACRO), [])
-            self.assertEqual(spoolman.spools, [])
+            self.assertEqual(sf.add_active_spool_to_file(path, spoolman, sf.DEFAULT_MACRO), [])
+            self.assertEqual(spoolman.data, [])
 
 
 class SharedProfiles(Base):
@@ -433,7 +537,7 @@ class SharedProfiles(Base):
         p = self.profile("JAYO PLA+ [Spoolman]")
         self.assertEqual(p["filament_id"], "SPOOLMAN_4")
         self.assertEqual(p["filament_type"], ["PLA"])
-        self.assertIn(sf.PROFILE_FIELD, report.fields_created)
+        self.assertIn(sf.SHARE_FIELD, report.fields_added)
 
     def test_saved_edit_goes_to_every_member(self):
         self.syncer().sync()
@@ -446,82 +550,126 @@ class SharedProfiles(Base):
 
     def test_leaving_the_group_splits_the_profile(self):
         self.syncer().sync()
-        self.spoolman.spools[1]["filament"]["extra"][sf.PROFILE_FIELD] = '""'
+        self.spoolman.data[1]["filament"]["extra"][sf.SHARE_FIELD] = '""'
         report = self.syncer().sync()
         self.assertEqual(report.created, ["JAYO Red [Spoolman 7]"])
         self.assertTrue((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
 
     def test_ungrouping_everything_removes_the_shared_profile(self):
         self.syncer().sync()
-        for spool in self.spoolman.spools:
-            spool["filament"]["extra"][sf.PROFILE_FIELD] = '""'
+        for spool in self.spoolman.data:
+            spool["filament"]["extra"][sf.SHARE_FIELD] = '""'
         report = self.syncer().sync()
         self.assertEqual(report.removed, ["JAYO PLA+ [Spoolman]"])
         self.assertFalse((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
 
     def test_spool_follows_slot_colour_within_the_group(self):
-        black = {"id": 4, "color_hex": "000000", "extra": {sf.PROFILE_FIELD: '"JAYO PLA+"'}}
-        red = {"id": 7, "color_hex": "FF0000", "extra": {sf.PROFILE_FIELD: '"JAYO PLA+"'}}
+        black = {"id": 4, "color_hex": "000000", "extra": {sf.SHARE_FIELD: '"JAYO PLA+"'}}
+        red = {"id": 7, "color_hex": "FF0000", "extra": {sf.SHARE_FIELD: '"JAYO PLA+"'}}
         spools = [{"id": 40, "filament": black, "last_used": "2026-12-11T10:00:00"},
                   {"id": 70, "filament": red, "last_used": "2026-12-01T10:00:00"}]
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#ff0000"]), {0: 70})
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#00FF00"]), {0: 40})  # no match: last used
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools), {0: 40})
+        self.assertEqual(sf.spools_by_tool(["SPOOLMAN_4"], spools, ["#ff0000"]), {0: 70})
+        self.assertEqual(sf.spools_by_tool(["SPOOLMAN_4"], spools, ["#00FF00"]), {0: 40})  # no match: last used
+        self.assertEqual(sf.spools_by_tool(["SPOOLMAN_4"], spools), {0: 40})
 
 
-def shared_spool(sid, fid, profile, colour, remaining=500.0, last_used=None):
-    data = spool(sid, fid, remaining, last_used)
-    data["filament"] = {"id": fid, "name": f"Colour {fid}", "material": "PLA+", "color_hex": colour,
-                        "vendor": {"name": "eSUN"}, "extra": {"orca_profile": json.dumps(profile)} if profile else {}}
-    return data
-
-
-class PickedSpool(unittest.TestCase):
-    """Choose Spool: a spool picked for a slot is the one the G-code names."""
+class SpoolProfiles(Base):
+    """One profile per spool, named with the filament left, picked straight from OrcaSlicer's list."""
 
     def setUp(self):
-        # Spool 1 is the one on the printer but reads 0 g; spool 16 is a new spool of the same filament.
-        self.spools = [shared_spool(1, 8, "eSUN PLA+", "a88567", remaining=0, last_used="2026-12-11T14:31:12Z"),
-                       shared_spool(16, 8, "eSUN PLA+", "a88567", remaining=3000),
-                       shared_spool(17, 17, "eSUN PLA+", "ffffff", remaining=3000),
-                       shared_spool(20, 30, "", "000000", remaining=800)]
+        super().setUp()
+        black = filament(4, "JAYO", "Black", "PLA+", profile='"JAYO PLA+"')
+        red = filament(7, "JAYO", "Red", "PLA+", profile='"JAYO PLA+"')
+        red["color_hex"] = "FF0000"
+        self.spoolman = FakeSpoolman([])
+        self.spoolman.data = [
+            {"id": 4, "archived": False, "remaining_weight": 531.1, "filament": black},
+            {"id": 7, "archived": False, "remaining_weight": 378.6, "filament": copy.deepcopy(red)},
+            {"id": 18, "archived": False, "remaining_weight": 1100.0, "filament": copy.deepcopy(red)},
+        ]
+        self.renames = []
 
-    def test_pin_wins_over_the_guess(self):
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_8"], self.spools, ["#A88567"]), {0: 16})
-        pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_8"], self.spools, ["#A88567"], pins), {0: 1})
+    def syncer(self, rename_ok=True):
+        def rename_live(old, new):
+            self.renames.append((old, new))
+            return rename_ok
+        return sf.Syncer(self.spoolman, catalog(), self.profiles, self.state, rename_live=rename_live, per_spool=True)
 
-    def test_pin_dropped_when_the_slot_holds_another_profile(self):
-        pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
-        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_30"], self.spools, None, pins), {0: 20})
+    def test_names(self):
+        spool = {"id": 4, "remaining_weight": 531.1, "filament": {"name": "Black", "material": "PLA+",
+                                                                   "vendor": {"name": "JAYO"}}}
+        self.assertEqual(sf.spool_preset_name(spool), "JAYO PLA+ Black #4 · 550 g")
+        spool["filament"]["name"], spool["remaining_weight"] = "ePLA+HS White", 0.0
+        self.assertEqual(sf.spool_preset_name(spool), "JAYO ePLA+HS White #4 · 0 g")
+        spool["filament"]["name"], spool["remaining_weight"] = "JAYO Black", None
+        self.assertEqual(sf.spool_preset_name(spool), "PLA+ JAYO Black #4")
 
-    def test_pin_dropped_when_the_spool_is_archived(self):
-        pins = {"1": {"spool": 99, "filament_id": "SPOOLMAN_8"}}
-        self.assertEqual(sf.pinned_spools(pins, ["SPOOLMAN_8"], self.spools), {})
+    def test_one_profile_per_spool(self):
+        report = self.syncer().sync()
+        self.assertEqual(sorted(report.created), ["JAYO PLA+ Black #4 · 550 g", "JAYO PLA+ Red #18 · 1100 g",
+                                                  "JAYO PLA+ Red #7 · 400 g"])
+        p = self.profile("JAYO PLA+ Red #7 · 400 g")
+        self.assertEqual(p["filament_id"], "SPOOLMAN_S7")
+        self.assertEqual(p["default_filament_colour"], ["#FF0000"])
+        self.assertEqual(p["filament_settings_id"], ["JAYO PLA+ Red #7 · 400 g"])
 
-    def test_pins_per_slot(self):
-        pins = {"2": {"spool": 17, "filament_id": "SPOOLMAN_8"}, "1": {"spool": 20, "filament_id": "SPOOLMAN_30"},
-                "bad": {"spool": 1}}
-        self.assertEqual(sf.pinned_spools(pins, ["SPOOLMAN_30", "SPOOLMAN_8"], self.spools), {0: 20, 1: 17})
+    def test_grams_change_renames_only_when_live(self):
+        self.syncer().sync()
+        self.spoolman.data[1]["remaining_weight"] = 300.2
+        report = self.syncer().sync()  # startup sync: the app can't follow a rename
+        self.assertEqual((report.renamed, report.changed), ([], False))
+        self.assertEqual(self.renames, [])
+        report = self.syncer().sync(live=True)
+        self.assertEqual(report.renamed, ["JAYO PLA+ Red #7 · 400 g → JAYO PLA+ Red #7 · 300 g"])
+        self.assertEqual(self.renames, [("JAYO PLA+ Red #7 · 400 g", "JAYO PLA+ Red #7 · 300 g")])
+        self.assertFalse((self.profiles / "JAYO PLA+ Red #7 · 400 g.json").exists())
+        self.assertEqual(self.profile("JAYO PLA+ Red #7 · 300 g")["filament_settings_id"], ["JAYO PLA+ Red #7 · 300 g"])
+        self.assertEqual(self.syncer().sync(live=True).changed, False)
 
-    def test_choices_carry_the_shared_profile(self):
-        rows = {r["id"]: r for r in sf.spool_choices(self.spools)}
-        self.assertEqual(rows[17]["profile"], "eSUN PLA+ [Spoolman]")
-        self.assertEqual(rows[17]["filament_id"], "SPOOLMAN_8")  # the profile's lead filament
-        self.assertEqual(rows[17]["colour"], "#FFFFFF")
-        self.assertEqual(rows[20]["filament_id"], "SPOOLMAN_30")
-        self.assertEqual(rows[1]["remaining"], 0.0)
+    def test_stale_names_are_counted_for_the_startup_hint(self):
+        self.syncer().sync()
+        self.spoolman.data[1]["remaining_weight"] = 300.2
+        self.spoolman.data[2]["remaining_weight"] = 700.0
+        self.assertEqual(self.syncer().sync().stale, 2)
 
-    def test_choices_recent_first_then_by_id(self):
-        self.assertEqual([r["id"] for r in sf.spool_choices(self.spools)], [1, 16, 17, 20])
-        later = self.spools + [shared_spool(5, 30, "", "000000", last_used="2026-12-12T08:00:00Z")]
-        self.assertEqual([r["id"] for r in sf.spool_choices(later)][:2], [5, 1])
+    def test_rename_the_app_refuses_keeps_the_old_name(self):
+        self.syncer().sync()
+        self.spoolman.data[1]["remaining_weight"] = 300.2
+        report = self.syncer(rename_ok=False).sync(live=True)
+        self.assertEqual(report.renamed, [])
+        self.assertTrue((self.profiles / "JAYO PLA+ Red #7 · 400 g.json").exists())
+        self.assertFalse((self.profiles / "JAYO PLA+ Red #7 · 300 g.json").exists())
 
-    def test_pin_survives_in_the_file(self):
+    def test_small_use_keeps_the_name(self):
+        self.syncer().sync()
+        self.spoolman.data[1]["remaining_weight"] = 390.0
+        self.assertFalse(self.syncer().sync(live=True).changed)
+
+    def test_edit_of_one_spool_reaches_its_siblings(self):
+        self.syncer().sync()
+        path = self.profiles / "JAYO PLA+ Red #7 · 400 g.json"
+        p = json.loads(path.read_text())
+        p["nozzle_temperature"] = ["205"]
+        path.write_text(json.dumps(p))
+        report = self.syncer().sync()
+        self.assertEqual(sorted(fid for fid, _ in self.spoolman.patches), [4, 7])  # the whole shared profile
+        self.assertEqual(self.profile("JAYO PLA+ Black #4 · 550 g")["nozzle_temperature"], ["205"])
+        self.assertEqual(self.profile("JAYO PLA+ Red #18 · 1100 g")["nozzle_temperature"], ["205"])
+        self.assertEqual(self.profile("JAYO PLA+ Red #7 · 400 g")["nozzle_temperature"], ["205"])
+        self.assertIn("JAYO PLA+ Black #4 · 550 g", report.updated)
+
+    def test_archived_spool_profile_removed(self):
+        self.syncer().sync()
+        self.spoolman.data[2]["archived"] = True
+        self.assertEqual(self.syncer().sync().removed, ["JAYO PLA+ Red #18 · 1100 g"])
+
+    def test_spool_profile_names_its_spool_in_gcode(self):
+        spools = [{"id": 7, "filament": {"id": 7}, "last_used": "2026-12-11T10:00:00"},
+                  {"id": 18, "filament": {"id": 7}}]
+        self.assertEqual(sf.spools_by_tool(["SPOOLMAN_S18", "GFL99", "SPOOLMAN_7"], spools), {0: 18, 2: 7})
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "print.gcode"
-            path.write_text(GCODE.replace("SPOOLMAN_3;GFL99", "SPOOLMAN_8"))
-            fake = type("S", (), {"active_spools": lambda _self: self.spools})()
-            pins = {"1": {"spool": 1, "filament_id": "SPOOLMAN_8"}}
-            self.assertEqual(set(sf.set_active_spool_in_file(path, fake, sf.DEFAULT_MACRO, pins=pins)), {(0, 1)})
-            self.assertIn("SET_ACTIVE_SPOOL ID=1\n", path.read_text())
+            path.write_text(GCODE.replace("SPOOLMAN_3;GFL99", "SPOOLMAN_S18"))
+            fake = type("S", (), {"spools": lambda _self: spools})()
+            self.assertEqual(set(sf.add_active_spool_to_file(path, fake, sf.DEFAULT_MACRO)), {(0, 18)})
+            self.assertIn("SET_ACTIVE_SPOOL ID=18\n", path.read_text())

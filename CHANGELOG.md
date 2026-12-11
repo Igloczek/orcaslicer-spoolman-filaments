@@ -1,26 +1,36 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-11
 
-- New: Spools panel. A spool picker (like Mainsail's) docked under the
-  sidebar that puts the spool's profile and colour into a filament slot and
-  pins the spool, so the active-spool step names that exact spool.
-- New: sliced G-code can set the active Spoolman spool. A slicing pipeline
-  step ("Spoolman active spool") adds `SET_ACTIVE_SPOOL ID=<spool>` for each
-  Spoolman filament profile in the print, picking the spool of that filament
-  that is in use (most recently used, with filament left). The command is
-  configurable in the settings window.
-- New: shared profiles. Spoolman filaments with the same "Orca: Profile"
-  value share one profile; saved edits go to all of them.
-- Synced profiles are loaded into (and removed from) the running OrcaSlicer
-  through its preset commands, so no restart is needed.
-- Fix: filaments with material `PLA+` (or another "plus" type) got no profile;
-  they now use the base type's system profiles.
-- Fix: the plugin failed to load at startup on OrcaSlicer 2.5 because it
-  didn't request the threading permission.
-- `dev/install.py` finds OrcaSlicer's folder on macOS.
+Renamed to **Spoolman for OrcaSlicer** and rewritten. Installing it takes over
+the settings of Spoolman Filaments; disable the old plugin afterwards and pick
+**Set active Spoolman spool** under Others > Slicing Pipeline Plugin.
 
-## 0.1.1 — 2026-10-08
+- One preset per spool (the default), named with the filament left, e.g.
+  `JAYO PLA+ Black #4 · 550 g`. A sync you start keeps running every
+  5 minutes, renaming presets whose grams changed and moving the filament
+  slots along. The startup sync never renames; it says when names are stale.
+- Spoolman tab: Spoolman's web UI next to Prepare, Preview and Device.
+- Active spool: sliced G-code gets `SET_ACTIVE_SPOOL ID=<spool>` for the
+  spool of each Spoolman preset in the print (configurable command).
+- Retraction overrides in Spoolman: deretraction speed, travel threshold,
+  retract on layer change, extra length on restart, wipe, wipe distance,
+  retract amount before wipe, z-hop height and type, lift above/below and
+  surfaces. An empty field means no override.
+- Shared settings: filaments with the same "Orca: Profile" value share them.
+- Presets are loaded into, renamed in and removed from the running
+  OrcaSlicer, with no restart (OrcaSlicer builds newer than 2.5.3).
+- Fix: saving a preset in OrcaSlicer wiped the filament's other extra fields
+  in Spoolman 0.23 and older, which replace `extra` as a whole. The plugin
+  now sends the full set.
+- Fix: `PLA+` and other "plus" materials got no preset.
+- Fix: the plugin failed to load on OrcaSlicer 2.5 without the threading
+  permission.
+- New icon and a reworked settings window.
+
+## Spoolman Filaments (before the rename)
+
+### 0.1.1 — 2026-10-08
 
 - Security: only the settings the plugin defines are read from Spoolman's
   `orca_<setting>` fields. Before, any such field reached the profile, so
@@ -34,7 +44,7 @@
   HTTP Basic auth and left out of messages and logs.
 - Clearer error when the address answers with something other than Spoolman.
 
-## 0.1.0 — 2026-10-08
+### 0.1.0 — 2026-10-08
 
 - First release: one OrcaSlicer filament profile per Spoolman filament, built
   from the closest system profile and Spoolman's data.

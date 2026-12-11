@@ -1,141 +1,126 @@
-<img src="assets/icon.png" alt="" width="96" align="right">
+<img src="assets/icon.png" alt="" width="128" align="right">
 
-# Spoolman Filaments for OrcaSlicer
+# Spoolman for OrcaSlicer
 
-An OrcaSlicer plugin that keeps one filament profile per
-[Spoolman](https://github.com/Donkie/Spoolman) filament, in sync both ways.
+**Your real spools, right in OrcaSlicer's filament list. With the grams left.**
 
-- **One profile per filament, not per spool.** Ten spools of the same PLA give
-  you one profile, `SUNLU PLA Matte white [Spoolman 3]`.
-- **Share a profile when you want to.** Give several Spoolman filaments the
-  same **Orca: Profile** value (e.g. `JAYO PLA+` on all ten JAYO colours) and
-  they get one profile, `JAYO PLA+ [Spoolman]`, instead of ten. Leave it
-  empty for a profile of its own. How you group is up to you.
-- **Good defaults.** Each profile starts from the closest OrcaSlicer system
-  profile: same vendor, material and modifiers ("Matte", "PRO", "Silk"…) when
-  one exists, preferring variants tuned for your current printer, and
-  `Generic <material>` otherwise. Material names like `Flexible (TPU)` map to
-  `TPU`.
-- **Spoolman is the source of truth.** Vendor, material, colour, density,
-  diameter, price and temperatures come from Spoolman, plus any of the
-  `orca_<setting>` extra fields the plugin adds to Spoolman filaments (flow
-  ratio, max volumetric speed, pressure advance, plate temperatures,
-  retraction, fan speeds, notes…).
-- **Edits go back to Spoolman.** Saving one of these profiles in OrcaSlicer
-  writes the changed settings to that filament's extra fields in Spoolman.
-- **Printer lanes pick the right profile.** Each profile carries
-  `filament_id = SPOOLMAN_<filament id>`. When OrcaSlicer syncs filaments from
-  a Moonraker printer whose lanes report Spoolman spools (e.g. AFC), it selects
-  the matching profile per lane. That part is done by OrcaSlicer itself and
-  needs a build with Spoolman lane matching (see [Lane matching](#lane-matching)).
-- **Prints update the right spool.** Optionally, every sliced G-code gets
-  `SET_ACTIVE_SPOOL ID=<spool>` for the spool of each Spoolman filament it
-  uses, so Moonraker books the used filament to that spool. You pick the
-  filament profile; the plugin picks the spool (see
-  [Active spool](#active-spool)).
-- **Orca cloud aware.** When you're logged in to an Orca account, new
-  profiles are uploaded, updates are pushed, and profiles whose filament runs
-  out are deleted from the cloud too.
+Pick `JAYO PLA+ Black #4 · 550 g` in the sidebar and OrcaSlicer prints with
+that spool's tuned settings, and Moonraker books the filament to that spool.
+No copying flow ratios between apps, no guessing which roll is on the
+printer, no "how much is left on this one?".
 
-## Requirements
+<img src="assets/screenshots/sidebar.png" alt="OrcaSlicer's filament selector showing a Spoolman spool with 3000 g left" width="440">
 
-- OrcaSlicer 2.5 or newer, with plugin support.
-- A Spoolman server reachable from the computer running OrcaSlicer.
+A typical filament list once the plugin has synced:
 
-## Install
-
-1. Download [`spoolman_filaments.py`](spoolman_filaments.py).
-2. In OrcaSlicer, open **Plugins**, choose to install a plugin from a file,
-   and pick `spoolman_filaments.py`. Enable it.
-3. The settings window opens on first start. Enter your Spoolman address
-   (e.g. `http://192.168.1.50:7912`), check **Test connection**, then
-   **Save and sync**.
-4. Allow network access to your Spoolman host when OrcaSlicer asks.
-5. New, changed and removed profiles are applied to the running OrcaSlicer
-   (allow the plugin to use OrcaSlicer's tools when asked). That needs an
-   OrcaSlicer build newer than 2.5.3 (a nightly build for now); on 2.5.3,
-   restart OrcaSlicer when the sync report asks you to. The settings window
-   says which case you're in.
-
-## Use
-
-- **Sync Spoolman Filaments** (plugin action) syncs on demand. With
-  **Sync when OrcaSlicer starts** on, it also runs a few seconds after
-  OrcaSlicer opens. It only shows a report when something changed or failed.
-- Edit and save a `[Spoolman N]` profile as usual; the changed settings are
-  written to Spoolman within a second. If Spoolman can't be reached, the next
-  sync retries.
-- **Spoolman Filaments Settings** reopens the settings window.
-
-Settings that have no `orca_<setting>` field in Spoolman stay as edited in the
-profile and are never overwritten by a sync.
-
-## Shared profiles
-
-The plugin adds an **Orca: Profile** text field to Spoolman filaments.
-Filaments with the same value share one profile named `<value> [Spoolman]`:
-
-- It is built from the member with the lowest filament id (vendor,
-  material, temperatures, `orca_<setting>` fields).
-- Saving it in OrcaSlicer writes the changed settings to every member, so
-  they stay alike.
-- For the active spool, the spools of all members count; the one whose
-  colour matches the filament colour of the slot in OrcaSlicer wins, else the
-  most recently used one.
-- Clearing the field gives a filament its own profile again; a shared profile
-  nobody uses any more is deleted.
-
-## Active spool
-
-With **Set the active Spoolman spool in sliced G-code** on (the default) and
-**Spoolman active spool** selected in the print settings under **Others >
-Slicing Pipeline Plugin**, the plugin adds this after the filament start
-G-code and after every tool change, for each `[Spoolman N]` profile in the
-print:
-
-```gcode
-; >>> spoolman active spool
-SET_ACTIVE_SPOOL ID=42
-; <<< spoolman active spool
+```text
+eSun PLA+ Bone White #16 · 3000 g
+eSun PLA+ White #17 · 3000 g
+JAYO PLA+ Black #4 · 550 g
+JAYO PLA+ Grey #18 · 800 g
+JAYO PLA+ Orange #6 · 400 g
+Professional Lab PETG Transparent #13 · 950 g
 ```
 
-The spool picked for that filament slot in the **Spools** panel (below) is used
-while the slot still holds that spool's profile. Otherwise the spool is
-chosen from the filament's non-archived spools in Spoolman:
+## Why you'll like it
 
-1. Spools with filament left (or no weight recorded) come first; empty ones
-   only when nothing else is left.
-2. The most recently used one wins: it is the one on the printer.
-3. If none has been used yet, the one with the least filament left wins, so
-   opened spools get finished before new ones.
+- **Choose a spool, not a profile.** Every spool in
+  [Spoolman](https://github.com/Donkie/Spoolman) becomes a filament preset
+  named after it, with the filament left. Run low and the name tells you
+  before the print fails.
+- **Tune once, use everywhere.** Flow ratio, pressure advance, temperatures,
+  max volumetric speed, retraction, z-hop, wipe, fans and more are stored on
+  the filament in Spoolman. Save a change in OrcaSlicer and it goes back to
+  Spoolman. Every spool of that filament gets it, on every computer.
+- **Retraction travels with the filament.** Switch from PLA to PETG and the
+  PETG spool brings its own retraction, z-hop and wipe. An empty field means
+  "no override", so your printer profile still applies.
+- **Prints book to the right spool.** Each sliced file gets
+  `SET_ACTIVE_SPOOL ID=<spool>`, so Klipper/Moonraker deducts exactly what
+  was printed from the spool you picked.
+- **Always current, no restarts.** New spools appear, empty ones disappear
+  and the grams in the names update while OrcaSlicer runs. Your filament
+  slots follow a renamed preset.
+- **Spoolman inside OrcaSlicer.** A Spoolman tab next to Prepare, Preview
+  and Device opens Spoolman's own web UI. Add a spool, change a filament, and
+  it's in the filament list at the next sync.
+- **Sensible starting point.** A new filament starts from the closest
+  OrcaSlicer system profile: same brand and material ("Matte", "PRO",
+  "Silk"…), tuned for your printer when there is one, `Generic <material>`
+  otherwise.
+- **Share settings across colours.** Give ten JAYO PLA+ colours the same
+  **Orca: Profile** value in Spoolman and they share one set of settings.
+- **Safe by design.** Only the settings listed by the plugin are read from
+  Spoolman. Nobody with access to your Spoolman can slip G-code into your
+  prints. Presets you made yourself are never touched.
+- **Orca cloud aware.** Logged in to an Orca account? Spool presets are
+  uploaded, updated and deleted there too.
 
-Profiles that aren't Spoolman profiles are left alone, and if Spoolman can't
-be reached the G-code is exported unchanged. The command can be changed in
-the settings (`{id}` becomes the spool id), e.g. for a printer that uses a
-different macro.
+<img src="assets/screenshots/spoolman-tab.png" alt="Spoolman's spool list in a tab inside OrcaSlicer">
 
-### Spools panel
+## How it compares
 
-The **Spools** panel docks under the sidebar in Prepare and Preview (it opens
-at startup; File > Plugins > Spoolman Filaments > Spools brings it back). It
-lists the non-archived spools like Mainsail's spool picker: colour, id, vendor, name,
-material, profile, last used and weight left, most recently used first, with
-a search box. Clicking a spool:
+There are a few ways to get Spoolman into OrcaSlicer. Here is how they stack
+up, as of December 2026:
 
-1. selects its profile in the filament slot (with several slots, pick the
-   slot at the top first),
-2. sets the slot's colour to the spool's, which matters for a shared profile,
-3. pins the spool to the slot, so the G-code names that spool instead of a
-   guess. The picker marks the pinned spool with `● slot N`.
+| | **Spoolman for OrcaSlicer** | [PipSpool](https://github.com/Gadonk/pipspool-orcaslicer) | [Spooler](https://github.com/bloodf/spooler) | [Spoolman Bridge](https://github.com/zaosoula/orcaslicer-plugin-spoolman) | [spoolman2slicer](https://github.com/bofh69/spoolman2slicer) |
+|---|:-:|:-:|:-:|:-:|:-:|
+| Runs inside OrcaSlicer | ✅ | ✅ | ✅ | ✅ | ❌ CLI |
+| One preset per spool | ✅ | ✅ | ❌ per filament | ✅ | ❌ templates |
+| Grams left in the filament list | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Edits in OrcaSlicer saved to Spoolman | ✅ | ✅ | ? | ❌ | ❌ |
+| New and renamed presets without a restart | ✅ | ⚠️ partial | ✅ | ❌ | ❌ |
+| Sets the active spool in the G-code | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Spoolman's UI inside OrcaSlicer | ✅ | ? | ⚠️ own manager | ❌ | ❌ |
+| Starts from the closest system profile | ✅ | ? | ? | ? | ❌ |
+| Shared settings across filaments | ✅ | ? | ? | ? | ❌ |
+| Leaves your process presets alone | ✅ | ? | ? | ❌ duplicates them | ✅ |
+| Spoolman data can't add G-code to prints | ✅ | ❌ | ? | ? | ? |
+| Deducts usage from OrcaSlicer itself | ❌ via Moonraker | ? | ✅ | ✅ asks | ❌ |
 
-Steps 1 and 2 need an OrcaSlicer build with plugin preset commands (newer
-than 2.5.3); on 2.5.3 the spool is pinned and you select the profile yourself.
-OrcaSlicer runs those commands only for plugin code the user started, so
-after each start of OrcaSlicer run **Spools** once from File > Plugins before
-the panel can switch the slot; until then a click only pins the spool.
+✅ yes · ⚠️ partly · ❌ no · ? not checked
 
-Klipper needs the `SET_ACTIVE_SPOOL` macro from the
-[Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman):
+What we don't do (yet): deduct filament without Klipper/Moonraker, and warn
+when a print needs more filament than the spool has left.
+
+## Get started
+
+You need OrcaSlicer 2.5 or newer with plugins, and a Spoolman server your
+computer can reach.
+
+1. Download [`spoolman_for_orcaslicer.py`](spoolman_for_orcaslicer.py).
+2. In OrcaSlicer, open **Plugins**, install a plugin from a file, pick the
+   file and enable it.
+3. The settings window opens. Enter your Spoolman address (e.g.
+   `http://192.168.1.50:7912`), click **Test connection**, then
+   **Save and sync**.
+4. Allow network access to Spoolman, and access to OrcaSlicer's tools, when
+   OrcaSlicer asks.
+
+<img src="assets/screenshots/settings.png" alt="The plugin's settings window" width="480">
+
+Live updates (no restart) need an OrcaSlicer nightly build newer than 2.5.3.
+On 2.5.3 the plugin works the same, but asks you to restart OrcaSlicer when
+presets were added or removed.
+
+## Everyday use
+
+- Press **Space** (Speed Dial) and run **Sync Spoolman** once after starting
+  OrcaSlicer. It syncs now and then every 5 minutes until OrcaSlicer closes,
+  keeping the grams in the names current. With **Sync when OrcaSlicer
+  starts** on, presets are also refreshed at startup.
+- Pick spools in the sidebar's filament selector as you would any filament.
+- Change a setting of a spool preset and save it. The change is in Spoolman
+  within a second.
+- **Spoolman Settings** (Speed Dial or Plugins) reopens the settings window.
+
+### Booking prints to spools
+
+1. In the print settings, open **Others > Slicing Pipeline Plugin** and
+   choose **Set active Spoolman spool**.
+2. Add the `SET_ACTIVE_SPOOL` macro from the
+   [Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman)
+   to Klipper:
 
 ```ini
 [gcode_macro SET_ACTIVE_SPOOL]
@@ -148,38 +133,74 @@ gcode:
   {% endif %}
 ```
 
-## How a profile is built
+Each sliced file then sets the spool after the filament start G-code and
+after every tool change. If Spoolman can't be reached, the G-code is
+exported unchanged. Another printer firmware? Change the command in the
+settings; `{id}` becomes the spool id.
 
-Lowest to highest precedence:
+## Details
 
-1. The chosen OrcaSlicer system profile, copied in full. The profile is
-   standalone (it doesn't inherit), because OrcaSlicer only keeps a
-   profile's own `filament_id` when it has no parent.
-2. Spoolman filament fields: vendor, material, colour, density, diameter,
-   price ÷ weight → cost, extruder temperature, bed temperature (all plates).
-3. Spoolman `orca_<setting>` extra fields.
-4. Edits saved in OrcaSlicer (and then written to Spoolman).
+<details>
+<summary>Which settings come from Spoolman</summary>
 
-Profiles are named `<vendor> <filament name> [Spoolman <id>]`. An `@` in a
-name is replaced, because OrcaSlicer would otherwise limit the profile to the
-printer named after it.
+From Spoolman's own fields: vendor, material, colour, density, diameter,
+cost (price ÷ weight), nozzle and bed temperature.
 
-## Lane matching
+From extra fields the plugin adds to Spoolman filaments (all named
+`Orca: …`): flow ratio, max volumetric speed, pressure advance, nozzle and
+plate temperatures per plate type, fan speeds, notes, and the whole
+retraction group: length, speed, deretraction speed, travel threshold,
+retract on layer change, extra length on restart, wipe, wipe distance,
+retract amount before wipe, z-hop height and type, lift above/below and
+surfaces.
 
-OrcaSlicer's Moonraker filament sync only reads each lane's material, so on
-its own it picks the generic profile for that material. Spoolman lane
-matching makes it look up the lane's `spool_id` through Moonraker's Spoolman
-proxy and use the compatible profile with `filament_id SPOOLMAN_<filament
-id>`. Without it, the plugin still keeps your profiles in sync; you pick them
-per lane yourself.
+Settings without a Spoolman field stay as you edit them in OrcaSlicer and a
+sync never overwrites them.
 
-## Coming from PipSpool
+</details>
 
-The plugin uses the same `orca_<setting>` Spoolman field keys as
-[PipSpool](https://github.com/Gadonk/pipspool-orcaslicer), so the settings
-PipSpool stored in Spoolman carry over. Disable PipSpool first, and delete its
-`(#N) … - PipSpool` profiles inside OrcaSlicer so the Orca cloud deletes them
-too. The two would otherwise both write profiles from the same Spoolman data.
+<details>
+<summary>Preset names, and why the grams are rounded</summary>
+
+Spool presets are named `<vendor> <material> <filament> #<spool> · <grams> g`
+with the grams rounded to 50 g, so a print renames a preset only once in a
+while. OrcaSlicer knows presets by name only, so a new name is a new preset:
+the plugin loads it, moves the filament slots over and deletes the old one.
+It can only do that from a sync you started, which is why **Sync Spoolman**
+keeps running after you start it. The sync at startup never renames; it
+tells you when names are out of date.
+
+Prefer one preset per filament? Set **One preset per** to *Filament* and get
+`SUNLU PLA Matte white [Spoolman 3]` instead. Printer lanes that report a
+Spoolman spool (e.g. AFC) can then pick the preset by its
+`filament_id = SPOOLMAN_<filament id>` on OrcaSlicer builds with Spoolman
+lane matching.
+
+</details>
+
+<details>
+<summary>Shared settings</summary>
+
+Filaments with the same **Orca: Profile** value in Spoolman share their
+settings. Saving one of their presets writes the change to all of them. In
+per-filament mode they share a single preset named `<value> [Spoolman]`.
+Clear the field to give a filament its own settings again.
+
+</details>
+
+<details>
+<summary>Coming from PipSpool or the original plugin</summary>
+
+The Spoolman field keys (`orca_<setting>`) are the same as PipSpool's, so
+settings you stored with PipSpool carry over. Disable PipSpool and delete its
+`(#N) … - PipSpool` presets inside OrcaSlicer first, so the two don't both
+write presets from the same data.
+
+Coming from Spoolman Filaments (this plugin's earlier name)? Install this
+one, and it takes over your settings. Then disable the old one and switch
+**Slicing Pipeline Plugin** to **Set active Spoolman spool**.
+
+</details>
 
 ## Development
 
@@ -188,9 +209,10 @@ python3 -m unittest discover -s tests   # sync logic, no OrcaSlicer needed
 python3 dev/install.py                  # copy the plugin into OrcaSlicer's plugin folder
 ```
 
-`spoolman_filaments.py` is the whole plugin. Everything above the "OrcaSlicer
-glue" section is plain Python and tested in `tests/`.
+`spoolman_for_orcaslicer.py` is the whole plugin. Everything above the
+"OrcaSlicer glue" section is plain Python, tested in `tests/`.
 
-## License
+## Credits and license
 
-[MIT](LICENSE)
+[MIT](LICENSE). By Bartek Igielski. It started from Pablo Saura's
+orcaslicer-spoolman-filaments.
