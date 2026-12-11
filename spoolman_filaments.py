@@ -237,6 +237,11 @@ def normalize_material(material: str) -> str:
     return (match.group(1) if match else material or "").strip()
 
 
+def base_material(material: str) -> str:
+    """'PLA+' / 'PETG Plus' -> 'PLA' / 'PETG': OrcaSlicer files "plus" filaments under the base type."""
+    return re.sub(r"\s*(\+|\bplus)$", "", material, flags=re.IGNORECASE).strip() or material
+
+
 # --- Values --------------------------------------------------------------------------------------
 
 def fmt(value: Any) -> str:
@@ -366,6 +371,9 @@ def profile_name(filament: dict) -> str:
 def generate(catalog: Catalog, filament: dict, version: str) -> tuple[dict, str]:
     material = normalize_material(filament.get("material") or "")
     parent = choose_parent(catalog, filament, material)
+    if parent is None and base_material(material) != material:
+        material = base_material(material)
+        parent = choose_parent(catalog, filament, material)
     if parent is None:
         raise SpoolmanError(f"No system profile for material {material!r} ({filament.get('name')})")
     profile: dict[str, Any] = {k: v for k, v in catalog.config_of(parent).items()

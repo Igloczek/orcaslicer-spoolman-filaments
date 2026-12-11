@@ -29,6 +29,7 @@ CATALOG_ENTRIES = [
     system("Generic TPU @System", "Generic", "TPU", filament_max_volumetric_speed="3.2"),
     system("SUNLU PLA Matte @System", "SUNLU", "PLA"),
     system("SUNLU PLA+ @System", "SUNLU", "PLA"),
+    system("eSUN PLA+ @System", "eSUN", "PLA"),
     system("Elegoo PLA PRO @System", "Elegoo", "PLA"),
     system("Elegoo PLA PRO @Elegoo Giga", "Elegoo", "PLA", compatible=False),
 ]
@@ -112,6 +113,16 @@ class ParentChoice(unittest.TestCase):
     def test_material_in_parentheses(self):
         self.assertEqual(sf.normalize_material("Flexible (TPU)"), "TPU")
         self.assertEqual(self.parent("Keleidi", "Keleidi TPU 95A", "TPU"), "Generic TPU @System")
+
+    def test_plus_material_falls_back_to_base_type(self):
+        self.assertEqual(sf.base_material("PLA+"), "PLA")
+        self.assertEqual(sf.base_material("PETG Plus"), "PETG")
+        self.assertEqual(sf.base_material("PLA"), "PLA")
+        profile, parent = sf.generate(catalog(), filament(8, "eSun", "PLA+ Bone White", "PLA+"), "2.5.0.0")
+        self.assertEqual(parent, "eSUN PLA+ @System")
+        self.assertEqual(profile["filament_type"], ["PLA"])
+        _, parent = sf.generate(catalog(), filament(4, "JAYO", "PLA+ Black", "PLA+"), "2.5.0.0")
+        self.assertEqual(parent, "Generic PLA @Elegoo Centauri")
 
     def test_unknown_material(self):
         self.assertIsNone(self.parent("X", "X Unobtainium", "UNOBTAINIUM"))
