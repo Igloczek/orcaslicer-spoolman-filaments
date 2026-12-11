@@ -21,37 +21,52 @@ no "how much is left on this one?".
 
 ## Why you'll like it
 
-- **Choose a spool, not a profile.** Every spool in
-  [Spoolman](https://github.com/Donkie/Spoolman) becomes a filament preset
-  named after it, with the filament left. Run low and the name tells you
-  before the print fails.
-- **Tune once, use everywhere.** Flow ratio, pressure advance, temperatures,
-  max volumetric speed, retraction, z-hop, wipe, fans and more are stored on
-  the filament in Spoolman. Save a change in OrcaSlicer and it goes back to
-  Spoolman. Every spool of that filament gets it, on every computer.
-- **Retraction travels with the filament.** Switch from PLA to PETG and the
-  PETG spool brings its own retraction, z-hop and wipe. An empty field means
-  "no override", so your printer profile still applies.
-- **Prints book to the right spool.** Each sliced file gets
-  `SET_ACTIVE_SPOOL ID=<spool>`, so Klipper/Moonraker deducts exactly what
-  was printed from the spool you picked.
-- **Always current, no restarts.** New spools appear, empty ones disappear
-  and the grams in the names update while OrcaSlicer runs. Your filament
-  slots follow a renamed preset.
-- **Spoolman inside OrcaSlicer.** A Spoolman tab next to Prepare, Preview
-  and Device opens Spoolman's own web UI. Add a spool, change a filament, and
-  it's in the filament list at the next sync.
-- **Sensible starting point.** A new filament starts from the closest
-  OrcaSlicer system profile: same brand and material ("Matte", "PRO",
-  "Silk"…), tuned for your printer when there is one, `Generic <material>`
-  otherwise.
-- **Share settings across colours.** Give ten JAYO PLA+ colours the same
-  **Orca: Profile** value in Spoolman and they share one set of settings.
-- **Safe by design.** Only the settings listed by the plugin are read from
-  Spoolman. Nobody with access to your Spoolman can slip G-code into your
-  prints. Presets you made yourself are never touched.
-- **Orca cloud aware.** Logged in to an Orca account? Spool presets are
-  uploaded, updated and deleted there too.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🧵 Pick a spool, not a profile
+Every spool is in the filament list, with the grams left. Run low and you see it before the print fails.
+
+</td>
+<td width="50%" valign="top">
+
+### 🎯 Tune once, print everywhere
+Flow, pressure advance, temperatures and retraction live in Spoolman. Change them in OrcaSlicer and every spool of that filament gets them.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### ⚖️ Prints book to the right spool
+Klipper deducts what was actually printed from the spool you picked. Not an estimate.
+
+</td>
+<td valign="top">
+
+### 🔄 Always current
+New spools appear, empty ones go, the grams update. No restarts.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🖥️ Spoolman inside OrcaSlicer
+A Spoolman tab right next to Prepare and Preview.
+
+</td>
+<td valign="top">
+
+### 🔒 Safe by design
+Nobody with access to your Spoolman can slip G-code into your prints.
+
+</td>
+</tr>
+</table>
+
+**Also:** retraction, z-hop and wipe per filament · new filaments start from the closest OrcaSlicer system profile · shared settings across colours · Orca cloud sync · your own presets are never touched.
 
 <img src="assets/screenshots/spoolman-tab.png" alt="Spoolman's spool list in a tab inside OrcaSlicer">
 
@@ -67,18 +82,18 @@ up, as of December 2026:
 | Grams left in the filament list | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Edits in OrcaSlicer saved to Spoolman | ✅ | ✅ | ? | ❌ | ❌ |
 | New and renamed presets without a restart | ✅ | ⚠️ partial | ✅ | ❌ | ❌ |
-| Sets the active spool in the G-code | ✅ | ✅ | ❌ | ❌ | ❌ |
 | Spoolman's UI inside OrcaSlicer | ✅ | ? | ⚠️ own manager | ❌ | ❌ |
 | Starts from the closest system profile | ✅ | ? | ? | ? | ❌ |
 | Shared settings across filaments | ✅ | ? | ? | ? | ❌ |
 | Leaves your process presets alone | ✅ | ? | ? | ❌ duplicates them | ✅ |
 | Spoolman data can't add G-code to prints | ✅ | ❌ | ? | ? | ? |
-| Deducts usage from OrcaSlicer itself | ❌ via Moonraker | ? | ✅ | ✅ asks | ❌ |
+| Books what was actually printed (Klipper) | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Books an estimate without Klipper | ❌ | ? | ✅ | ✅ asks | ❌ |
 
 ✅ yes · ⚠️ partly · ❌ no · ? not checked
 
-What we don't do (yet): deduct filament without Klipper/Moonraker, and warn
-when a print needs more filament than the spool has left.
+What we don't do (yet): book filament on printers without Klipper/Moonraker
+(Bambu, Prusa…), and warn when a print needs more than the spool has left.
 
 ## Get started
 
