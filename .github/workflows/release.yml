@@ -41,8 +41,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=""
-          case "$GITHUB_REF_NAME" in v0.*|*-*) prerelease="--prerelease" ;; esac
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && { echo "::notice::$GITHUB_REF_NAME already released"; exit 0; }
           gh release create "$GITHUB_REF_NAME" spoolman_for_orcaslicer.py \
-            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
