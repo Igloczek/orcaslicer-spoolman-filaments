@@ -40,7 +40,7 @@ Flow, pressure advance, temperatures and retraction live in Spoolman. Change the
 <td valign="top">
 
 ### ⚖️ Prints book to the right spool
-Klipper deducts what was actually printed from the spool you picked. Not an estimate.
+On Klipper, the printer deducts exactly what it printed. On any other printer, the slicer's estimate is booked when you export or send the G-code.
 
 </td>
 <td valign="top">
@@ -88,12 +88,11 @@ up, as of December 2026:
 | Leaves your process presets alone | ✅ | ? | ? | ❌ duplicates them | ✅ |
 | Spoolman data can't add G-code to prints | ✅ | ❌ | ? | ? | ? |
 | Books what was actually printed (Klipper) | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Books an estimate without Klipper | ❌ | ? | ✅ | ✅ asks | ❌ |
+| Books the slicer's estimate (any printer) | ✅ | ? | ✅ | ✅ asks | ❌ |
 
 ✅ yes · ⚠️ partly · ❌ no · ? not checked
 
-What we don't do (yet): book filament on printers without Klipper/Moonraker
-(Bambu, Prusa…), and warn when a print needs more than the spool has left.
+What we don't do (yet): warn when a print needs more than the spool has left.
 
 ## Get started
 
@@ -128,11 +127,17 @@ presets were added or removed.
 
 ### Booking prints to spools
 
-1. In the print settings, open **Others > Slicing Pipeline Plugin** and
-   choose **Set active Spoolman spool**.
-2. Add the `SET_ACTIVE_SPOOL` macro from the
-   [Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman)
-   to Klipper:
+In the print settings, open **Others > Slicing Pipeline Plugin** and choose
+**Set active Spoolman spool**. Then pick how in **Spoolman Settings**:
+
+| | How | Best for |
+|---|---|---|
+| **Printer measures it** (default) | Each sliced file sets the spool (`SET_ACTIVE_SPOOL ID=<spool>`) and Moonraker deducts what was really printed. A cancelled print costs only what it used. | Klipper / Moonraker |
+| **Slicer's estimate** | When you export or send the G-code, the weight OrcaSlicer calculated is deducted from each spool. The same G-code exported and then sent is booked once. | Bambu, Prusa and any other printer |
+| **Don't book** | Nothing is deducted. | |
+
+For **Printer measures it**, Klipper needs the `SET_ACTIVE_SPOOL` macro from the
+[Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman):
 
 ```ini
 [gcode_macro SET_ACTIVE_SPOOL]
@@ -145,10 +150,9 @@ gcode:
   {% endif %}
 ```
 
-Each sliced file then sets the spool after the filament start G-code and
-after every tool change. If Spoolman can't be reached, the G-code is
-exported unchanged. Another printer firmware? Change the command in the
-settings; `{id}` becomes the spool id.
+The command is set after the filament start G-code and after every tool
+change. Another firmware? Change the command in the settings; `{id}` becomes
+the spool id. If Spoolman can't be reached, the G-code is exported unchanged.
 
 ## Details
 

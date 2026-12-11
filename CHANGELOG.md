@@ -12,6 +12,9 @@ the settings of Spoolman Filaments; disable the old plugin afterwards and pick
   5 minutes, renaming presets whose grams changed and moving the filament
   slots along. The startup sync never renames; it says when names are stale.
 - Spoolman tab: Spoolman's web UI next to Prepare, Preview and Device.
+- Booking filament to spools, your choice: the printer measures it (Klipper,
+  via `SET_ACTIVE_SPOOL`), or the slicer's estimate is deducted when the
+  G-code is exported or sent, for any printer, once per G-code.
 - Active spool: sliced G-code gets `SET_ACTIVE_SPOOL ID=<spool>` for the
   spool of each Spoolman preset in the print (configurable command).
 - Retraction overrides in Spoolman: deretraction speed, travel threshold,

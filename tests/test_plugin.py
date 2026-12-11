@@ -79,6 +79,10 @@ class FakeSpoolman(sf.Spoolman):
                 if spool["filament"]["id"] == fid:
                     spool["filament"]["extra"] = copy.deepcopy(body["extra"])
             return {}
+        if method == "PUT" and path.endswith("/use"):
+            sid = int(path.split("/")[-2])
+            self.uses = getattr(self, "uses", []) + [(sid, body["use_weight"])]
+            return {}
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -412,6 +416,53 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(sf.split_list('"#FF0000";"#00FF00"'), ["#FF0000", "#00FF00"])
         self.assertEqual(sf.split_list(["a", '"b"']), ["a", "b"])
         self.assertEqual(sf.split_list(None), [])
+
+
+
+class EstimateBooking(unittest.TestCase):
+    """Without Klipper, the slicer's estimate is booked to the spools when the G-code is exported."""
+
+    FOOTER = ["; filament used [mm] = 413.32, 120.00\n", "; filament used [g] = 1.23, 0.40\n",
+              "; total filament used [g] = 1.63\n"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ledger = Path(self.tmp.name) / "booked.json"
+        red = filament(7, "JAYO", "Red", "PLA+")
+        self.spoolman = FakeSpoolman([])
+        self.spoolman.data = [{"id": 16, "archived": False, "remaining_weight": 900.0, "filament": red},
+                              {"id": 17, "archived": False, "remaining_weight": 50.0, "last_used": "2026-12-01",
+                               "filament": red}]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def book(self, lines, ids, now=1000.0):
+        return sf.book_estimate(lines, self.spoolman, ids, [], self.ledger, now=now)
+
+    def test_grams_per_slot(self):
+        self.assertEqual(sf.grams_by_tool(self.FOOTER, 2), {0: 1.23, 1: 0.40})
+        self.assertEqual(sf.grams_by_tool(["; filament used [g] = 1.23\n"], 1), {0: 1.23})
+        # Only the filaments the print uses, named by the header's 1-based slots.
+        self.assertEqual(sf.grams_by_tool(["; filament: 3\n", "; filament used [g] = 2.5\n"], 3), {2: 2.5})
+        self.assertEqual(sf.grams_by_tool(["; filament used [g] = 1, 2\n"], 3), {})
+
+    def test_books_each_spool_once(self):
+        booked = self.book(["G1 X1\n"] + self.FOOTER, ["SPOOLMAN_S16", "SPOOLMAN_7"])
+        # Slot 2 is a per-filament preset: the spool used last gets it.
+        self.assertEqual(booked, [(0, 16, 1.23), (1, 17, 0.40)])
+        self.assertEqual(self.spoolman.uses, [(16, 1.23), (17, 0.4)])
+        # Exported to a file, then sent to the printer: the same G-code isn't booked again.
+        self.assertEqual(self.book(["G1 X1\n"] + self.FOOTER, ["SPOOLMAN_S16", "SPOOLMAN_7"], now=2000.0), [])
+        self.assertEqual(len(self.spoolman.uses), 2)
+
+    def test_same_gcode_after_a_week_is_a_new_print(self):
+        self.book(self.FOOTER, ["SPOOLMAN_S16", "SPOOLMAN_7"])
+        self.assertEqual(len(self.book(self.FOOTER, ["SPOOLMAN_S16", "SPOOLMAN_7"], now=1000.0 + 8 * 86400)), 2)
+
+    def test_other_presets_are_not_booked(self):
+        self.assertEqual(self.book(self.FOOTER, ["GFL99", "Generic PLA"]), [])
+        self.assertFalse(hasattr(self.spoolman, "uses"))
 
 
 if __name__ == "__main__":

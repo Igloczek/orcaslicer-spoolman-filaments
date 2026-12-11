@@ -24,6 +24,7 @@ OrcaSlicer. https://github.com/Igloczek/spoolman-for-orcaslicer
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import re
@@ -57,8 +58,12 @@ GRAM_STEP = 50  # per-spool names round the filament left to this, so they chang
 RESYNC_SECONDS = 300  # after a sync the user starts, re-sync this often until OrcaSlicer closes
 DEFAULT_MACRO = "SET_ACTIVE_SPOOL ID={id}"
 MODES = ("spool", "filament")
+# How a print's filament is booked to its spools: the printer measures it (Klipper/Moonraker, via the
+# active-spool command in the G-code), the slicer's estimate is booked on export, or not at all.
+BOOKING = ("printer", "estimate", "off")
+BOOKED_DAYS = 7  # the same G-code exported again within this many days isn't booked twice
 DEFAULTS = {"spoolman_url": "", "profiles": "spool", "sync_on_startup": True,
-            "set_active_spool": True, "active_spool_macro": DEFAULT_MACRO}
+            "booking": "printer", "active_spool_macro": DEFAULT_MACRO}
 
 # The settings that get a Spoolman extra field and sync both ways: key -> (label, type, unit).
 # Only these are ever read from Spoolman, so whoever can edit Spoolman can't, say, put start
@@ -209,6 +214,10 @@ class Spoolman:
                 added.append(key)
                 order += 1
         return added
+
+    def use(self, spool_id: int, grams: float) -> None:
+        """Book filament used to a spool."""
+        self.request("PUT", f"/api/v1/spool/{int(spool_id)}/use", {"use_weight": round(float(grams), 2)})
 
     def set_filament_extra(self, filament_id: int, extra: dict[str, str | None]) -> None:
         """Set extra fields of a filament; None clears one. The others are kept.
@@ -1008,6 +1017,76 @@ def add_active_spool_to_file(path: Path, spoolman: Spoolman, macro: str, filamen
     return added
 
 
+USED_GRAMS = re.compile(r"^;\s*filament used \[g\]\s*=\s*(.*)$")
+USED_FILAMENTS = re.compile(r"^;\s*filament:\s*([\d,\s]+)$")
+
+
+def grams_by_tool(lines: list[str], tools: int) -> dict[int, float]:
+    """Tool index -> grams OrcaSlicer estimates the print uses, from the G-code's statistics.
+
+    '; filament used [g] = a, b' lists the filaments the print uses, in the order of the header's
+    '; filament: 1,3' (1-based slots); without that header it's one value per slot, or one in all."""
+    grams: list[float] = []
+    used: list[int] = []
+    for line in lines:
+        text = line.strip()
+        match = USED_GRAMS.match(text)
+        if match:
+            try:
+                grams = [float(v) for v in match.group(1).split(",") if v.strip()]
+            except ValueError:
+                grams = []
+        match = USED_FILAMENTS.match(text)
+        if match and not used:
+            used = [int(v) - 1 for v in match.group(1).split(",") if v.strip().isdigit()]
+    if used and len(used) == len(grams):
+        pairs = zip(used, grams)
+    elif len(grams) == tools or (len(grams) == 1 and tools <= 1):
+        pairs = enumerate(grams)
+    else:
+        return {}
+    return {tool: g for tool, g in pairs if g > 0}
+
+
+def gcode_fingerprint(lines: list[str]) -> str:
+    """The same slice exported twice (to a file, then to the printer) has the same fingerprint."""
+    digest = hashlib.sha256()
+    for line in lines:
+        digest.update(line.encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()
+
+
+def book_estimate(lines: list[str], spoolman: Spoolman, filament_ids: list[str], colours: list[str],
+                  ledger_path: Path, now: float | None = None) -> list[tuple[int, int, float]]:
+    """Book the slicer's estimate of each Spoolman spool's use to it, once per G-code.
+    Returns (tool, spool, grams) booked."""
+    if not any(spool_of_preset(i) is not None or filament_of_preset(i) is not None for i in filament_ids):
+        return []
+    now = time.time() if now is None else now
+    ledger = {k: v for k, v in (read_json(ledger_path) or {}).items()
+              if isinstance(v, (int, float)) and now - v < BOOKED_DAYS * 86400}
+    fingerprint = gcode_fingerprint(lines)
+    if fingerprint in ledger:
+        return []
+    grams = grams_by_tool(lines, len(filament_ids))
+    spools = spools_by_tool(filament_ids, spoolman.spools(), colours)
+    booked = []
+    for tool, spool in sorted(spools.items()):
+        if grams.get(tool):
+            spoolman.use(spool, grams[tool])
+            booked.append((tool, spool, grams[tool]))
+    if booked:
+        ledger[fingerprint] = now
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(ledger_path, ledger)
+    return booked
+
+
+def read_gcode(path: Path) -> list[str]:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:  # keep line endings
+        return fh.read().splitlines(keepends=True)
+
+
 # --- Pages ---------------------------------------------------------------------------------------
 
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#9aa0a6"
@@ -1063,11 +1142,16 @@ button.primary { background:var(--accent); border-color:var(--accent); color:#ff
 <option value="filament" __FILAMENT__>Filament (one preset for all its spools)</option></select>
 </section>
 <section><h2>Printing</h2>
-<label class="check"><input id="active" type="checkbox" __ACTIVE__> Book each print to its spool (active spool command in the G-code)</label>
-<label for="macro">Command</label>
+<label for="booking">Book filament used to the spool</label>
+<select id="booking">
+<option value="printer" __B_PRINTER__>Printer measures it: Klipper / Moonraker (exact)</option>
+<option value="estimate" __B_ESTIMATE__>Slicer's estimate, when the G-code is exported or sent (any printer)</option>
+<option value="off" __B_OFF__>Don't book</option></select>
+<div id="macro-row"><label for="macro">Command</label>
 <input id="macro" type="text" placeholder="__DEFAULT_MACRO__" value="__MACRO__">
+<p class="hint"><code>{id}</code> becomes the spool id.</p></div>
 <p class="hint">Turn on <b>Set active Spoolman spool</b> in the print settings under Others &gt; Slicing
-Pipeline Plugin. <code>{id}</code> becomes the spool id.</p>
+Pipeline Plugin. With the estimate, a G-code exported and then sent again is booked once.</p>
 </section>
 __NOTE__
 <div class="row"><button class="primary" id="save">Save and sync</button>
@@ -1075,7 +1159,9 @@ __NOTE__
 <script>
 const $ = (id) => document.getElementById(id);
 const send = (action) => window.orca.postMessage({action, url: $("url").value, profiles: $("profiles").value,
-  sync_on_startup: $("startup").checked, set_active_spool: $("active").checked, active_spool_macro: $("macro").value});
+  sync_on_startup: $("startup").checked, booking: $("booking").value, active_spool_macro: $("macro").value});
+const macroRow = () => { $("macro-row").style.display = $("booking").value === "printer" ? "" : "none"; };
+$("booking").onchange = macroRow; macroRow();
 function status(text, ok) { const s = $("status"); s.textContent = text; s.className = ok ? "ok" : "bad"; }
 $("test").onclick = () => { status("Connecting…", true); send("test"); };
 $("save").onclick = () => send("save");
@@ -1124,8 +1210,14 @@ class Plugin:
 
     @classmethod
     def settings(cls) -> dict:
-        saved = read_json(cls.storage / "settings.json") if cls.storage else None
-        return {**DEFAULTS, **(saved or {})}
+        saved = dict(read_json(cls.storage / "settings.json") or {}) if cls.storage else {}
+        if "booking" not in saved and "set_active_spool" in saved:  # settings of 0.x / early 1.0
+            saved["booking"] = "printer" if saved["set_active_spool"] else "off"
+        saved.pop("set_active_spool", None)
+        settings = {**DEFAULTS, **saved}
+        if settings["booking"] not in BOOKING:
+            settings["booking"] = DEFAULTS["booking"]
+        return settings
 
     @classmethod
     def save_settings(cls, settings: dict) -> None:
@@ -1327,7 +1419,9 @@ def open_settings() -> None:
             .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else "")
             .replace("__SPOOL__", "selected" if settings["profiles"] != "filament" else "")
             .replace("__FILAMENT__", "selected" if settings["profiles"] == "filament" else "")
-            .replace("__ACTIVE__", "checked" if settings["set_active_spool"] else "")
+            .replace("__B_PRINTER__", "selected" if settings["booking"] == "printer" else "")
+            .replace("__B_ESTIMATE__", "selected" if settings["booking"] == "estimate" else "")
+            .replace("__B_OFF__", "selected" if settings["booking"] == "off" else "")
             .replace("__DEFAULT_MACRO__", escape(DEFAULT_MACRO, quote=True))
             .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True))
             .replace("__NOTE__", "" if can_drive_orca() else f'<p class="hint">{escape(LIVE_NOTE)}</p>'))
@@ -1351,13 +1445,13 @@ def open_settings() -> None:
             mode = str(data.get("profiles"))
             Plugin.save_settings({"spoolman_url": url, "profiles": mode if mode in MODES else "spool",
                                   "sync_on_startup": bool(data.get("sync_on_startup")),
-                                  "set_active_spool": bool(data.get("set_active_spool")),
+                                  "booking": str(data.get("booking")) if data.get("booking") in BOOKING else "printer",
                                   "active_spool_macro": clean_macro(str(data.get("active_spool_macro", "")))})
             window.close()
             start_sync(automatic=False)
 
     window = orca.host.ui.create_window(html=html, title="Spoolman Settings", width=600,
-                                        height=640 if can_drive_orca() else 690, on_message=on_message)
+                                        height=740 if can_drive_orca() else 790, on_message=on_message)
 
 
 def event_name(event: Any) -> str:
@@ -1439,13 +1533,15 @@ if orca is not None:
                 return orca.ExecutionResult.success()
             Plugin.init()
             settings = Plugin.settings()
-            if not settings["set_active_spool"] or not settings["spoolman_url"]:
+            if settings["booking"] == "off" or not settings["spoolman_url"]:
                 return orca.ExecutionResult.skipped("booking prints to spools is off")
             try:
                 ids = split_list(ctx.config_value("filament_ids"))
                 colours = split_list(ctx.config_value("filament_colour"))
             except Exception:  # older builds: the config block in the G-code has them
                 ids, colours = [], []
+            if settings["booking"] == "estimate":
+                return self.book_estimate(ctx, settings, ids, colours)
             try:
                 added = add_active_spool_to_file(Path(ctx.gcode_path), Spoolman(settings["spoolman_url"], timeout=5),
                                                  clean_macro(settings["active_spool_macro"]), ids, colours)
@@ -1457,6 +1553,24 @@ if orca is not None:
             summary = ", ".join(f"T{tool}: spool {spool}" for tool, spool in added)
             log(f"active spool set in {Path(ctx.gcode_path).name}: {summary}")
             return orca.ExecutionResult.success(f"Active spool set ({summary})")
+
+        def book_estimate(self, ctx, settings, ids, colours):
+            path = Path(ctx.gcode_path)
+            try:
+                lines = read_gcode(path)
+                ids = ids or option_in_gcode(lines, FILAMENT_IDS)
+                colours = colours or option_in_gcode(lines, FILAMENT_COLOURS)
+                booked = book_estimate(lines, Spoolman(settings["spoolman_url"], timeout=5), ids, colours,
+                                       Plugin.storage / "booked.json")
+            except (SpoolmanError, OSError) as exc:  # never block an export: the print just isn't booked
+                log(f"filament use not booked: {exc}")
+                return orca.ExecutionResult.skipped(f"filament use not booked: {exc}")
+            if not booked:
+                return orca.ExecutionResult.skipped("nothing to book (no Spoolman spool, or booked already)")
+            summary = ", ".join(f"{grams:.1f} g to spool {spool}" for _, spool, grams in booked)
+            log(f"booked {path.name}: {summary}")
+            notify(f"Spoolman: booked {summary}")
+            return orca.ExecutionResult.success(f"Booked {summary}")
 
     @orca.plugin
     class SpoolmanForOrcaSlicer(orca.base):
