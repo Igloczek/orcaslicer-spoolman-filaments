@@ -24,6 +24,11 @@ An OrcaSlicer plugin that keeps one filament profile per
   a Moonraker printer whose lanes report Spoolman spools (e.g. AFC), it selects
   the matching profile per lane. That part is done by OrcaSlicer itself and
   needs a build with Spoolman lane matching (see [Lane matching](#lane-matching)).
+- **Prints update the right spool.** Optionally, every sliced G-code gets
+  `SET_ACTIVE_SPOOL ID=<spool>` for the spool of each Spoolman filament it
+  uses, so Moonraker books the used filament to that spool. You pick the
+  filament profile; the plugin picks the spool (see
+  [Active spool](#active-spool)).
 - **Orca cloud aware.** When you're logged in to an Orca account, new
   profiles are uploaded, updates are pushed, and profiles whose filament runs
   out are deleted from the cloud too.
@@ -57,6 +62,47 @@ An OrcaSlicer plugin that keeps one filament profile per
 
 Settings that have no `orca_<setting>` field in Spoolman stay as edited in the
 profile and are never overwritten by a sync.
+
+## Active spool
+
+With **Set the active Spoolman spool in sliced G-code** on (the default) and
+**Spoolman active spool** selected in the print settings under **Others >
+Slicing Pipeline Plugin**, the plugin adds this after the filament start
+G-code and after every tool change, for each `[Spoolman N]` profile in the
+print:
+
+```gcode
+; >>> spoolman active spool
+SET_ACTIVE_SPOOL ID=42
+; <<< spoolman active spool
+```
+
+The spool is chosen from the filament's non-archived spools in Spoolman:
+
+1. Spools with filament left (or no weight recorded) come first; empty ones
+   only when nothing else is left.
+2. The most recently used one wins: it is the one on the printer.
+3. If none has been used yet, the one with the least filament left wins, so
+   opened spools get finished before new ones.
+
+Profiles that aren't Spoolman profiles are left alone, and if Spoolman can't
+be reached the G-code is exported unchanged. The command can be changed in
+the settings (`{id}` becomes the spool id), e.g. for a printer that uses a
+different macro.
+
+Klipper needs the `SET_ACTIVE_SPOOL` macro from the
+[Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman):
+
+```ini
+[gcode_macro SET_ACTIVE_SPOOL]
+gcode:
+  {% if params.ID %}
+    {% set id = params.ID|int %}
+    {action_call_remote_method("spoolman_set_active_spool", spool_id=id)}
+  {% else %}
+    {action_respond_info("Parameter 'ID' is required")}
+  {% endif %}
+```
 
 ## How a profile is built
 

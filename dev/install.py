@@ -1,4 +1,4 @@
-"""Copy the plugin into OrcaSlicer's local plugin folder (flatpak or native install).
+"""Copy the plugin into OrcaSlicer's local plugin folder (flatpak, native Linux or macOS).
 
 OrcaSlicer loads it on its next start. Usage: python3 dev/install.py [orca-data-dir]
 """
@@ -11,6 +11,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "spoolman_filaments.py"
 CANDIDATES = [
     Path.home() / ".var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer",  # flatpak
     Path.home() / ".config/OrcaSlicer",  # native Linux
+    Path.home() / "Library/Application Support/OrcaSlicer",  # macOS
 ]
 
 

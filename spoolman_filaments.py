@@ -42,7 +42,9 @@ except ImportError:  # unit tests and tooling import the sync logic without Orca
 PLUGIN_NAME = "Spoolman Filaments"
 FILAMENT_ID_PREFIX = "SPOOLMAN_"
 EXTRA_PREFIX = "orca_"
-DEFAULT_SETTINGS = {"spoolman_url": "", "sync_on_startup": True}
+DEFAULT_MACRO = "SET_ACTIVE_SPOOL ID={id}"
+DEFAULT_SETTINGS = {"spoolman_url": "", "sync_on_startup": True, "set_active_spool": True,
+                    "active_spool_macro": DEFAULT_MACRO}
 
 # Settings that get a Spoolman extra field ("orca_<key>") so they sync both ways.
 # Keys match PipSpool's, so Spoolman servers it already set up keep working.
@@ -137,10 +139,15 @@ class Spoolman:
             raise SpoolmanError(f"Spoolman {method} {path}: the reply is not JSON; is {self.display_url} "
                                 "the Spoolman address?") from exc
 
+    def active_spools(self) -> list[dict]:
+        """Every non-archived spool, with its filament."""
+        return [s for s in self.request("GET", "/api/v1/spool?allow_archived=false") or []
+                if isinstance(s, dict) and not s.get("archived")]
+
     def active_filaments(self) -> dict[int, dict]:
         """Filaments with at least one non-archived spool, keyed by filament id."""
         filaments: dict[int, dict] = {}
-        for spool in self.request("GET", "/api/v1/spool?allow_archived=false") or []:
+        for spool in self.active_spools():
             filament = spool.get("filament") or {}
             if not spool.get("archived") and "id" in filament:
                 filaments.setdefault(int(filament["id"]), filament)
@@ -648,6 +655,162 @@ class Syncer:
         return report
 
 
+# --- Active spool in G-code ----------------------------------------------------------------------
+
+MARK_BEGIN = "; >>> spoolman active spool"
+MARK_END = "; <<< spoolman active spool"
+TOOL_CHANGE_RE = re.compile(r"^T(\d+)\s*(?:;.*)?$")
+FILAMENT_IDS_RE = re.compile(r"^;\s*filament_ids\s*=\s*(.*)$")
+
+
+def parse_filament_ids(raw: Any) -> list[str]:
+    """filament_ids as OrcaSlicer reports it (a list, a JSON list or "a;b") -> one id per filament."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                raw = text
+        else:
+            raw = text.split(";")
+    if isinstance(raw, (list, tuple)):
+        return [str(item).strip().strip('"') for item in raw]
+    return [str(raw).strip()]
+
+
+def filament_ids_in_gcode(lines: list[str]) -> list[str]:
+    """The `; filament_ids = ...` line from the config block OrcaSlicer appends to the G-code."""
+    for line in reversed(lines):
+        match = FILAMENT_IDS_RE.match(line.strip())
+        if match:
+            return parse_filament_ids(match.group(1))
+    return []
+
+
+def spoolman_filament_id(filament_id: str) -> int | None:
+    """SPOOLMAN_<n> -> n; any other profile -> None."""
+    if not filament_id.startswith(FILAMENT_ID_PREFIX):
+        return None
+    try:
+        return int(filament_id[len(FILAMENT_ID_PREFIX):])
+    except ValueError:
+        return None
+
+
+def choose_spool(spools: list[dict]) -> dict | None:
+    """Pick the spool a print of this filament most likely runs on.
+
+    Non-archived spools with filament left (or unknown weight) come first. Among them the most
+    recently used one wins, since that is the spool on the printer; spools never used come after,
+    the one with the least filament left first, so opened spools get finished before new ones.
+    """
+    candidates = [s for s in spools if not s.get("archived")]
+    if not candidates:
+        return None
+
+    def remaining(spool: dict) -> float:
+        value = spool.get("remaining_weight")
+        return float(value) if isinstance(value, (int, float)) else float("inf")
+
+    pool = [s for s in candidates if remaining(s) > 0] or candidates
+    used = [s for s in pool if s.get("last_used")]
+    if used:
+        # ISO 8601 timestamps from Spoolman sort chronologically as text.
+        return max(used, key=lambda s: (str(s["last_used"]), -remaining(s)))
+    return min(pool, key=lambda s: (remaining(s), int(s.get("id", 0))))
+
+
+def spools_for_tools(filament_ids: list[str], spools: list[dict]) -> dict[int, int]:
+    """Tool index -> spool id, for every tool whose profile is a Spoolman filament profile."""
+    by_filament: dict[int, list[dict]] = {}
+    for spool in spools:
+        fid = (spool.get("filament") or {}).get("id")
+        if fid is not None:
+            by_filament.setdefault(int(fid), []).append(spool)
+    chosen = {}
+    for tool, filament_id in enumerate(filament_ids):
+        fid = spoolman_filament_id(filament_id)
+        spool = choose_spool(by_filament.get(fid, [])) if fid is not None else None
+        if spool is not None:
+            chosen[tool] = int(spool["id"])
+    return chosen
+
+
+def clean_macro(macro: str) -> str:
+    """One G-code line containing {id}; anything else falls back to the default."""
+    macro = macro.strip().splitlines()[0].strip() if macro.strip() else ""
+    return macro if "{id}" in macro else DEFAULT_MACRO
+
+
+def macro_line(macro: str, spool_id: int) -> str:
+    return macro.replace("{id}", str(int(spool_id)))
+
+
+def inject_active_spool(lines: list[str], tool_spools: dict[int, int], macro: str) -> tuple[list[str], list[tuple[int, int]]]:
+    """Insert the macro wherever a filament starts printing.
+
+    That is right after the first `; filament start gcode` and after every tool change, so the
+    printer switches the active Spoolman spool before the filament extrudes. Without either
+    marker the first filament's command goes before the first layer. Returns the new lines and
+    the (tool, spool id) pairs inserted; G-code that already carries the block is left alone.
+    """
+    if not tool_spools or any(MARK_BEGIN in line for line in lines):
+        return lines, []
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+
+    def block(tool: int) -> str:
+        return f"{MARK_BEGIN}{newline}{macro_line(macro, tool_spools[tool])}{newline}{MARK_END}{newline}"
+
+    out: list[str] = []
+    inserted: list[tuple[int, int]] = []
+    started = False
+    for line in lines:
+        out.append(line)
+        stripped = line.strip()
+        if stripped == "; filament start gcode" and not started:
+            started = True
+            if 0 in tool_spools:
+                out.append(block(0))
+                inserted.append((0, tool_spools[0]))
+            continue
+        match = TOOL_CHANGE_RE.match(stripped)
+        if match:
+            started = True
+            tool = int(match.group(1))
+            if tool in tool_spools:
+                out.append(block(tool))
+                inserted.append((tool, tool_spools[tool]))
+    if not started and 0 in tool_spools:
+        for index, line in enumerate(out):
+            if line.startswith(";LAYER_CHANGE"):
+                out.insert(index, block(0))
+                inserted.append((0, tool_spools[0]))
+                break
+    return out, inserted
+
+
+def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str,
+                             filament_ids: list[str] | None = None) -> list[tuple[int, int]]:
+    """Add the active-spool macro to an exported G-code file in place."""
+    # newline="" keeps the file's line endings as they are.
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        lines = fh.read().splitlines(keepends=True)
+    ids = filament_ids or filament_ids_in_gcode(lines)
+    if not any(spoolman_filament_id(i) is not None for i in ids):
+        return []
+    tool_spools = spools_for_tools(ids, spoolman.active_spools())
+    lines, inserted = inject_active_spool(lines, tool_spools, macro)
+    if inserted:
+        tmp = path.with_name(path.name + ".spoolman.tmp")
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            fh.writelines(lines)
+        tmp.replace(path)
+    return inserted
+
+
 # --- OrcaSlicer glue -----------------------------------------------------------------------------
 
 class Runtime:
@@ -744,6 +907,7 @@ SETTINGS_HTML = """<!doctype html>
 body { margin:0; padding:20px 24px; background:var(--bg); color:var(--fg);
   font:14px/1.45 system-ui, sans-serif; }
 h1 { font-size:18px; margin:0 0 4px; } p { color:var(--muted); margin:0 0 16px; }
+p.hint { margin:6px 0 0; font-size:12px; }
 label { display:block; font-weight:600; margin:14px 0 6px; }
 input[type=text] { width:100%; box-sizing:border-box; padding:8px 10px; border:1px solid var(--line);
   border-radius:6px; background:transparent; color:inherit; font:inherit; }
@@ -759,6 +923,11 @@ button.primary { background:var(--accent); border-color:var(--accent); color:#ff
 <label for="url">Spoolman address</label>
 <input id="url" type="text" placeholder="http://192.168.1.50:7912" value="__URL__">
 <label class="check"><input id="startup" type="checkbox" __STARTUP__> Sync when OrcaSlicer starts</label>
+<label class="check"><input id="active" type="checkbox" __ACTIVE__> Set the active Spoolman spool in sliced G-code</label>
+<label for="macro">Active spool command</label>
+<input id="macro" type="text" placeholder="__DEFAULT_MACRO__" value="__MACRO__">
+<p class="hint">Needs <b>Spoolman active spool</b> selected in the print settings under Others &gt;
+Slicing Pipeline Plugin. <code>{id}</code> becomes the spool id.</p>
 <div class="row">
   <button class="primary" id="save">Save and sync</button>
   <button id="test">Test connection</button>
@@ -766,7 +935,8 @@ button.primary { background:var(--accent); border-color:var(--accent); color:#ff
 <div id="status"></div>
 <script>
 const $ = (id) => document.getElementById(id);
-const send = (action) => window.orca.postMessage({action, url: $("url").value, sync_on_startup: $("startup").checked});
+const send = (action) => window.orca.postMessage({action, url: $("url").value, sync_on_startup: $("startup").checked,
+  set_active_spool: $("active").checked, active_spool_macro: $("macro").value});
 function status(text, ok) { const s = $("status"); s.textContent = text; s.className = ok ? "ok" : "bad"; }
 $("test").onclick = () => { status("Connecting…", true); send("test"); };
 $("save").onclick = () => send("save");
@@ -777,7 +947,10 @@ window.orca.onMessage((msg) => { if (msg && msg.action === "status") status(msg.
 def open_settings_window() -> None:
     settings = Runtime.settings()
     html = (SETTINGS_HTML.replace("__URL__", escape(settings["spoolman_url"], quote=True))
-            .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else ""))
+            .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else "")
+            .replace("__ACTIVE__", "checked" if settings["set_active_spool"] else "")
+            .replace("__DEFAULT_MACRO__", escape(DEFAULT_MACRO, quote=True))
+            .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True)))
     window = None
 
     def on_message(data):
@@ -796,11 +969,14 @@ def open_settings_window() -> None:
             if not url:
                 window.post({"action": "status", "ok": False, "text": "Enter the Spoolman address."})
                 return
-            Runtime.save_settings({"spoolman_url": url, "sync_on_startup": bool(data.get("sync_on_startup"))})
+            macro = clean_macro(str(data.get("active_spool_macro", "")))
+            Runtime.save_settings({"spoolman_url": url, "sync_on_startup": bool(data.get("sync_on_startup")),
+                                   "set_active_spool": bool(data.get("set_active_spool")),
+                                   "active_spool_macro": macro})
             window.close()
             run_sync(automatic=False)
 
-    window = orca.host.ui.create_window(html=html, title=f"{PLUGIN_NAME} Settings", width=560, height=360,
+    window = orca.host.ui.create_window(html=html, title=f"{PLUGIN_NAME} Settings", width=560, height=500,
                                         on_message=on_message)
 
 
@@ -847,8 +1023,39 @@ if orca is not None:
             open_settings_window()
             return orca.ExecutionResult.success("Settings opened")
 
+    class ActiveSpoolCapability(orca.slicing.SlicingPipelineCapabilityBase):
+        """Adds SET_ACTIVE_SPOOL for the spool of each Spoolman filament profile used in the print."""
+
+        def get_name(self):
+            return "Spoolman active spool"
+
+        def execute(self, ctx):
+            if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
+                return orca.ExecutionResult.success()
+            Runtime.init_storage()
+            settings = Runtime.settings()
+            if not settings["set_active_spool"] or not settings["spoolman_url"]:
+                return orca.ExecutionResult.skipped("setting the active spool is off")
+            try:
+                ids = parse_filament_ids(ctx.config_value("filament_ids"))
+            except Exception:  # older builds: read the config block in the G-code instead
+                ids = []
+            try:
+                inserted = set_active_spool_in_file(Path(ctx.gcode_path), Spoolman(settings["spoolman_url"], timeout=5),
+                                                    clean_macro(settings["active_spool_macro"]), ids)
+            except SpoolmanError as exc:
+                # Never block an export because Spoolman is down; the print just isn't tracked.
+                log(f"active spool not set: {exc}")
+                return orca.ExecutionResult.skipped(f"active spool not set: {exc}")
+            if not inserted:
+                return orca.ExecutionResult.skipped("no Spoolman filament profile with an active spool")
+            summary = ", ".join(f"T{tool}: spool {spool}" for tool, spool in inserted)
+            log(f"active spool set in {Path(ctx.gcode_path).name}: {summary}")
+            return orca.ExecutionResult.success(f"Active spool set ({summary})")
+
     @orca.plugin
     class SpoolmanFilamentsPlugin(orca.base):
         def register_capabilities(self):
             orca.register_capability(SyncCapability)
             orca.register_capability(SettingsCapability)
+            orca.register_capability(ActiveSpoolCapability)

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New: sliced G-code can set the active Spoolman spool. A slicing pipeline
+  step ("Spoolman active spool") adds `SET_ACTIVE_SPOOL ID=<spool>` for each
+  Spoolman filament profile in the print, picking the spool of that filament
+  that is in use (most recently used, with filament left). The command is
+  configurable in the settings window.
+- `dev/install.py` finds OrcaSlicer's folder on macOS.
+
 ## 0.1.1 — 2026-10-08
 
 - Security: only the settings the plugin defines are read from Spoolman's

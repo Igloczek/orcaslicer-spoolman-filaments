@@ -301,3 +301,107 @@ class Values(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def spool(sid, fid, remaining=500.0, last_used=None, archived=False):
+    return {"id": sid, "filament": {"id": fid}, "remaining_weight": remaining, "last_used": last_used,
+            "archived": archived}
+
+
+GCODE = """; HEADER_BLOCK_START
+;TYPE:Custom
+; filament start gcode
+G1 X0 Y0
+;LAYER_CHANGE
+G1 Z0.2
+T1
+G1 X1
+T0
+; EXECUTABLE_BLOCK_END
+; CONFIG_BLOCK_START
+; filament_ids = SPOOLMAN_3;GFL99
+; CONFIG_BLOCK_END
+"""
+
+
+class ChooseSpool(unittest.TestCase):
+    def test_most_recently_used_wins(self):
+        spools = [spool(1, 3, last_used="2026-11-01T10:00:00"), spool(2, 3, last_used="2026-12-01T10:00:00"),
+                  spool(3, 3)]
+        self.assertEqual(sf.choose_spool(spools)["id"], 2)
+
+    def test_empty_and_archived_spools_skipped(self):
+        spools = [spool(1, 3, remaining=0, last_used="2026-12-10T10:00:00"),
+                  spool(2, 3, archived=True, last_used="2026-12-11T10:00:00"),
+                  spool(3, 3, last_used="2026-12-01T10:00:00")]
+        self.assertEqual(sf.choose_spool(spools)["id"], 3)
+
+    def test_unused_spools_least_remaining_first(self):
+        self.assertEqual(sf.choose_spool([spool(1, 3, 1000), spool(2, 3, 250), spool(3, 3, None)])["id"], 2)
+
+    def test_all_empty_still_picks_one(self):
+        self.assertEqual(sf.choose_spool([spool(4, 3, 0)])["id"], 4)
+
+    def test_none(self):
+        self.assertIsNone(sf.choose_spool([spool(1, 3, archived=True)]))
+
+
+class ActiveSpool(unittest.TestCase):
+    def test_filament_ids(self):
+        self.assertEqual(sf.parse_filament_ids("SPOOLMAN_3;GFL99"), ["SPOOLMAN_3", "GFL99"])
+        self.assertEqual(sf.parse_filament_ids('["SPOOLMAN_3", "GFL99"]'), ["SPOOLMAN_3", "GFL99"])
+        self.assertEqual(sf.parse_filament_ids(["SPOOLMAN_3"]), ["SPOOLMAN_3"])
+        self.assertEqual(sf.filament_ids_in_gcode(GCODE.splitlines()), ["SPOOLMAN_3", "GFL99"])
+        self.assertIsNone(sf.spoolman_filament_id("GFL99"))
+        self.assertIsNone(sf.spoolman_filament_id("SPOOLMAN_x"))
+
+    def test_tools_map_to_spools_by_filament(self):
+        spools = [spool(7, 3), spool(8, 4)]
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4", "GFL99", "SPOOLMAN_3"], spools), {0: 8, 2: 7})
+
+    def test_inject_after_filament_start_and_tool_changes(self):
+        lines, inserted = sf.inject_active_spool(GCODE.splitlines(keepends=True), {0: 7, 1: 9}, sf.DEFAULT_MACRO)
+        text = "".join(lines)
+        self.assertEqual(inserted, [(0, 7), (1, 9), (0, 7)])
+        self.assertIn("; filament start gcode\n; >>> spoolman active spool\nSET_ACTIVE_SPOOL ID=7\n", text)
+        self.assertIn("T1\n; >>> spoolman active spool\nSET_ACTIVE_SPOOL ID=9\n", text)
+
+    def test_inject_without_markers_goes_before_first_layer(self):
+        lines, inserted = sf.inject_active_spool(["G28\n", ";LAYER_CHANGE\n", "G1 Z0.2\n"], {0: 7}, "SPOOL {id}")
+        self.assertEqual(lines, ["G28\n", sf.MARK_BEGIN + "\nSPOOL 7\n" + sf.MARK_END + "\n",
+                                 ";LAYER_CHANGE\n", "G1 Z0.2\n"])
+        self.assertEqual(inserted, [(0, 7)])
+
+    def test_inject_is_idempotent(self):
+        lines, _ = sf.inject_active_spool(GCODE.splitlines(keepends=True), {0: 7}, sf.DEFAULT_MACRO)
+        again, inserted = sf.inject_active_spool(lines, {0: 7}, sf.DEFAULT_MACRO)
+        self.assertEqual(inserted, [])
+        self.assertEqual(again, lines)
+
+    def test_crlf_kept(self):
+        lines, _ = sf.inject_active_spool(["; filament start gcode\r\n", "G1\r\n"], {0: 7}, sf.DEFAULT_MACRO)
+        self.assertTrue(all(line.endswith("\r\n") for line in "".join(lines).splitlines(keepends=True)))
+
+    def test_clean_macro(self):
+        self.assertEqual(sf.clean_macro("  MY_SPOOL S={id}\nG28"), "MY_SPOOL S={id}")
+        self.assertEqual(sf.clean_macro("SET_ACTIVE_SPOOL"), sf.DEFAULT_MACRO)
+        self.assertEqual(sf.clean_macro(""), sf.DEFAULT_MACRO)
+
+    def test_file_round_trip(self):
+        spoolman = FakeSpoolman([filament(3, "eSUN", "PLA+ white", "PLA")])
+        spoolman.spools.append({"id": 2, "archived": False, "filament": spoolman.spools[0]["filament"],
+                                "remaining_weight": 800, "last_used": "2026-12-11T10:00:00"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "print.gcode"
+            path.write_text(GCODE)
+            self.assertEqual(sf.set_active_spool_in_file(path, spoolman, sf.DEFAULT_MACRO), [(0, 2), (0, 2)])
+            self.assertIn("SET_ACTIVE_SPOOL ID=2", path.read_text())
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["print.gcode"])
+
+    def test_file_without_spoolman_profiles_untouched(self):
+        spoolman = FakeSpoolman([])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "print.gcode"
+            path.write_text("; filament start gcode\n; filament_ids = GFL99\n")
+            self.assertEqual(sf.set_active_spool_in_file(path, spoolman, sf.DEFAULT_MACRO), [])
+            self.assertEqual(spoolman.spools, [])
