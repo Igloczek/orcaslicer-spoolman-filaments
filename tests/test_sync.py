@@ -416,3 +416,54 @@ class ActiveSpool(unittest.TestCase):
             path.write_text("; filament start gcode\n; filament_ids = GFL99\n")
             self.assertEqual(sf.set_active_spool_in_file(path, spoolman, sf.DEFAULT_MACRO), [])
             self.assertEqual(spoolman.spools, [])
+
+
+class SharedProfiles(Base):
+    def setUp(self):
+        super().setUp()
+        self.spoolman = FakeSpoolman([
+            filament(4, "JAYO", "Black", "PLA+", profile='"JAYO PLA+"'),
+            filament(7, "JAYO", "Red", "PLA+", profile='"JAYO PLA+"'),
+            filament(9, "eSun", "Black", "PLA+"),
+        ])
+
+    def test_filaments_with_same_profile_share_one(self):
+        report = self.syncer().sync()
+        self.assertEqual(sorted(report.created), ["JAYO PLA+ [Spoolman]", "eSun Black [Spoolman 9]"])
+        p = self.profile("JAYO PLA+ [Spoolman]")
+        self.assertEqual(p["filament_id"], "SPOOLMAN_4")
+        self.assertEqual(p["filament_type"], ["PLA"])
+        self.assertIn(sf.PROFILE_FIELD, report.fields_created)
+
+    def test_saved_edit_goes_to_every_member(self):
+        self.syncer().sync()
+        path = self.profiles / "JAYO PLA+ [Spoolman].json"
+        p = json.loads(path.read_text())
+        p["nozzle_temperature"] = ["205"]
+        path.write_text(json.dumps(p))
+        self.syncer().push_saved("JAYO PLA+ [Spoolman]")
+        self.assertEqual(sorted(fid for fid, _ in self.spoolman.patches), [4, 7])
+
+    def test_leaving_the_group_splits_the_profile(self):
+        self.syncer().sync()
+        self.spoolman.spools[1]["filament"]["extra"][sf.PROFILE_FIELD] = '""'
+        report = self.syncer().sync()
+        self.assertEqual(report.created, ["JAYO Red [Spoolman 7]"])
+        self.assertTrue((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
+
+    def test_ungrouping_everything_removes_the_shared_profile(self):
+        self.syncer().sync()
+        for spool in self.spoolman.spools:
+            spool["filament"]["extra"][sf.PROFILE_FIELD] = '""'
+        report = self.syncer().sync()
+        self.assertEqual(report.removed, ["JAYO PLA+ [Spoolman]"])
+        self.assertFalse((self.profiles / "JAYO PLA+ [Spoolman].json").exists())
+
+    def test_spool_follows_slot_colour_within_the_group(self):
+        black = {"id": 4, "color_hex": "000000", "extra": {sf.PROFILE_FIELD: '"JAYO PLA+"'}}
+        red = {"id": 7, "color_hex": "FF0000", "extra": {sf.PROFILE_FIELD: '"JAYO PLA+"'}}
+        spools = [{"id": 40, "filament": black, "last_used": "2026-12-11T10:00:00"},
+                  {"id": 70, "filament": red, "last_used": "2026-12-01T10:00:00"}]
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#ff0000"]), {0: 70})
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools, ["#00FF00"]), {0: 40})  # no match: last used
+        self.assertEqual(sf.spools_for_tools(["SPOOLMAN_4"], spools), {0: 40})

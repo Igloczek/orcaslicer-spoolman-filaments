@@ -42,6 +42,8 @@ except ImportError:  # unit tests and tooling import the sync logic without Orca
 PLUGIN_NAME = "Spoolman Filaments"
 FILAMENT_ID_PREFIX = "SPOOLMAN_"
 EXTRA_PREFIX = "orca_"
+# Filaments with the same value in this Spoolman field share one OrcaSlicer profile.
+PROFILE_FIELD = "orca_profile"
 DEFAULT_MACRO = "SET_ACTIVE_SPOOL ID={id}"
 DEFAULT_SETTINGS = {"spoolman_url": "", "sync_on_startup": True, "set_active_spool": True,
                     "active_spool_macro": DEFAULT_MACRO}
@@ -170,6 +172,11 @@ class Spoolman:
             self.request("POST", f"/api/v1/field/filament/{field_key}", definition)
             created.append(field_key)
             order += 1
+        if PROFILE_FIELD not in existing:
+            self.request("POST", f"/api/v1/field/filament/{PROFILE_FIELD}",
+                         {"name": "Orca: Profile (filaments with the same value share it)",
+                          "field_type": "text", "order": order})
+            created.append(PROFILE_FIELD)
         return created
 
     def update_filament_extra(self, filament_id: int, extra: dict[str, str]) -> None:
@@ -361,14 +368,42 @@ def profile_name(filament: dict) -> str:
     name = filament.get("name") or f"Filament {filament['id']}"
     if vendor and not name.lower().startswith(vendor.lower()):
         name = f"{vendor} {name}"
+    return f"{clean_name(name) or 'Filament'} [Spoolman {int(filament['id'])}]"
+
+
+def clean_name(name: str) -> str:
     # '@' would make OrcaSlicer restrict the profile to the printer named after it. The name is
     # also the file name: no path separators, reserved characters or control characters.
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f@]', " ", str(name))
-    name = " ".join(name.split()).strip(" .")[:80] or "Filament"
-    return f"{name} [Spoolman {int(filament['id'])}]"
+    return " ".join(name.split()).strip(" .")[:80]
 
 
-def generate(catalog: Catalog, filament: dict, version: str) -> tuple[dict, str]:
+def shared_profile(filament: dict) -> str:
+    """The profile name set in the filament's orca_profile field, or "" for a profile of its own."""
+    value = decode_extra((filament.get("extra") or {}).get(PROFILE_FIELD))
+    return clean_name(value) if isinstance(value, str) else ""
+
+
+def group_key(filament: dict) -> str:
+    shared = shared_profile(filament)
+    return f"profile:{shared.lower()}" if shared else str(int(filament["id"]))
+
+
+def group_filaments(filaments: dict[int, dict]) -> dict[str, list[dict]]:
+    """Filaments by the profile they use; the first of each list (lowest id) leads the profile."""
+    groups: dict[str, list[dict]] = {}
+    for fid in sorted(filaments):
+        groups.setdefault(group_key(filaments[fid]), []).append(filaments[fid])
+    return groups
+
+
+def group_profile_name(members: list[dict]) -> str:
+    shared = shared_profile(members[0])
+    return f"{shared} [Spoolman]" if shared else profile_name(members[0])
+
+
+def generate(catalog: Catalog, filament: dict, version: str, name: str | None = None) -> tuple[dict, str]:
+    """The profile for a filament; `name` overrides the profile name (shared profiles)."""
     material = normalize_material(filament.get("material") or "")
     parent = choose_parent(catalog, filament, material)
     if parent is None and base_material(material) != material:
@@ -412,7 +447,7 @@ def generate(catalog: Catalog, filament: dict, version: str) -> tuple[dict, str]
             continue
         put(key[len(EXTRA_PREFIX):], value)
 
-    name = profile_name(filament)
+    name = name or profile_name(filament)
     profile.update({
         "name": name,
         "inherits": "",
@@ -533,7 +568,7 @@ class Report:
     pushed: list[str] = field(default_factory=list)
     fields_created: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    loaded: list[str] = field(default_factory=list)  # loaded into the running OrcaSlicer
+    loaded: list[str] = field(default_factory=list)  # applied to the running OrcaSlicer already
 
     @property
     def changed(self) -> bool:
@@ -541,7 +576,7 @@ class Report:
 
     @property
     def restart_needed(self) -> bool:
-        return bool(self.removed) or any(n not in self.loaded for n in self.created + self.updated)
+        return any(n not in self.loaded for n in self.created + self.updated + self.removed)
 
     def summary(self) -> str:
         lines = []
@@ -561,8 +596,10 @@ class Syncer:
     """Spoolman <-> profile files. Independent of OrcaSlicer so it can be tested on its own."""
 
     def __init__(self, spoolman: Spoolman, catalog: Catalog, profile_dir: Path, state_path: Path,
-                 version: str = "2.5.0.0"):
+                 version: str = "2.5.0.0", delete_live: Callable[[str], bool] | None = None):
         self.spoolman = spoolman
+        # Deletes a profile from the running OrcaSlicer (file and cloud copy); False if it can't.
+        self.delete_live = delete_live
         self.catalog = catalog
         self.profile_dir = profile_dir
         self.state_path = state_path
@@ -575,7 +612,7 @@ class Syncer:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(self.state_path, state)
 
-    def push_edits(self, fid: int, existing: dict, edits: list[str], fields: dict[str, dict],
+    def push_edits(self, fids: list[int], existing: dict, edits: list[str], fields: dict[str, dict],
                    report: Report) -> dict[str, str]:
         extra = {}
         for key in edits:
@@ -586,7 +623,9 @@ class Syncer:
             if encoded is not None:
                 extra[EXTRA_PREFIX + key] = encoded
         if extra:
-            self.spoolman.update_filament_extra(fid, extra)
+            # A shared profile's settings belong to every filament that uses it.
+            for fid in fids:
+                self.spoolman.update_filament_extra(fid, extra)
             report.pushed.append(f"{existing.get('name', fid)}: "
                                  + ", ".join(k[len(EXTRA_PREFIX):] for k in extra))
         return extra
@@ -602,10 +641,12 @@ class Syncer:
         self.profile_dir.mkdir(parents=True, exist_ok=True)
 
         new_state: dict[str, dict] = {}
-        for fid, filament in sorted(filaments.items()):
-            previous = state.get(str(fid), {})
+        for key, members in group_filaments(filaments).items():
+            previous = state.get(key, {})
+            filament = members[0]
+            fids = [int(m["id"]) for m in members]
             try:
-                name = profile_name(filament)
+                name = group_profile_name(members)
                 path = profile_path(self.profile_dir, name)
                 old_path = profile_path(self.profile_dir, previous["name"]) if previous.get("name") else path
                 for target in {path, old_path}:
@@ -613,33 +654,36 @@ class Syncer:
                         raise SpoolmanError(f"{target.name} is not a Spoolman Filaments profile; "
                                             "rename it to let the plugin manage this filament")
                 existing = read_json(old_path)
-                desired, parent = generate(self.catalog, filament, self.version)
+                desired, parent = generate(self.catalog, filament, self.version, name)
                 edits = find_edits(existing, previous.get("generated"))
-                pushed = self.push_edits(fid, existing, edits, fields, report) if edits else {}
+                pushed = self.push_edits(fids, existing, edits, fields, report) if edits else {}
                 if pushed:
                     filament = dict(filament, extra={**(filament.get("extra") or {}), **pushed})
-                    desired, parent = generate(self.catalog, filament, self.version)
+                    desired, parent = generate(self.catalog, filament, self.version, name)
                 profile = merge(desired, existing, edits)
             except SpoolmanError as exc:
                 report.errors.append(str(exc))
                 if previous:
-                    new_state[str(fid)] = previous
+                    new_state[key] = previous
                 continue
-            new_state[str(fid)] = {"name": name, "parent": parent, "generated": desired}
+            new_state[key] = {"name": name, "parent": parent, "generated": desired, "members": fids}
             if existing == profile and old_path == path:
                 continue
             write_profile(path, profile, old_path)
             (report.updated if existing else report.created).append(name)
 
+        in_use = {entry["name"] for entry in new_state.values()}
         for fid, previous in state.items():
-            if fid in new_state:
+            if fid in new_state or previous.get("name") in in_use:
                 continue
             try:
                 path = profile_path(self.profile_dir, previous["name"])
             except (SpoolmanError, KeyError):
                 continue
             if path.exists() and is_ours(path):
-                remove_profile(path)
+                if self.delete_live and self.delete_live(previous["name"]):
+                    report.loaded.append(previous["name"])
+                remove_profile(path)  # no-op for the file when OrcaSlicer already deleted it
                 report.removed.append(previous["name"])
                 # Keep watching it: OrcaSlicer may write it back once from memory before restarting.
                 new_state[fid] = {"name": previous["name"], "removed": True}
@@ -658,7 +702,8 @@ class Syncer:
             edits = find_edits(existing, entry.get("generated"))
             if not edits:
                 return report
-            pushed = self.push_edits(int(fid), existing, edits, self.spoolman.filament_fields(), report)
+            fids = entry.get("members") or ([int(fid)] if fid.isdigit() else [])
+            pushed = self.push_edits(fids, existing, edits, self.spoolman.filament_fields(), report)
             generated = dict(entry["generated"])
             for key in edits:
                 if EXTRA_PREFIX + key in pushed:
@@ -674,6 +719,7 @@ MARK_BEGIN = "; >>> spoolman active spool"
 MARK_END = "; <<< spoolman active spool"
 TOOL_CHANGE_RE = re.compile(r"^T(\d+)\s*(?:;.*)?$")
 FILAMENT_IDS_RE = re.compile(r"^;\s*filament_ids\s*=\s*(.*)$")
+FILAMENT_COLOUR_RE = re.compile(r"^;\s*filament_colour\s*=\s*(.*)$")
 
 
 def parse_filament_ids(raw: Any) -> list[str]:
@@ -694,13 +740,22 @@ def parse_filament_ids(raw: Any) -> list[str]:
     return [str(raw).strip()]
 
 
-def filament_ids_in_gcode(lines: list[str]) -> list[str]:
-    """The `; filament_ids = ...` line from the config block OrcaSlicer appends to the G-code."""
+def config_list_in_gcode(lines: list[str], pattern: re.Pattern) -> list[str]:
+    """A per-filament setting from the config block OrcaSlicer appends to the G-code."""
     for line in reversed(lines):
-        match = FILAMENT_IDS_RE.match(line.strip())
+        match = pattern.match(line.strip())
         if match:
             return parse_filament_ids(match.group(1))
     return []
+
+
+def filament_ids_in_gcode(lines: list[str]) -> list[str]:
+    return config_list_in_gcode(lines, FILAMENT_IDS_RE)
+
+
+def same_colour(a: str | None, b: str | None) -> bool:
+    a, b = (a or "").lstrip("#").upper()[:6], (b or "").lstrip("#").upper()[:6]
+    return len(a) == 6 and a == b
 
 
 def spoolman_filament_id(filament_id: str) -> int | None:
@@ -713,8 +768,11 @@ def spoolman_filament_id(filament_id: str) -> int | None:
         return None
 
 
-def choose_spool(spools: list[dict]) -> dict | None:
+def choose_spool(spools: list[dict], colour: str | None = None) -> dict | None:
     """Pick the spool a print of this filament most likely runs on.
+
+    With a slot colour, spools whose filament has exactly that colour are preferred, so a profile
+    shared by several colours finds the right one.
 
     Non-archived spools with filament left (or unknown weight) come first. Among them the most
     recently used one wins, since that is the spool on the printer; spools never used come after,
@@ -723,6 +781,8 @@ def choose_spool(spools: list[dict]) -> dict | None:
     candidates = [s for s in spools if not s.get("archived")]
     if not candidates:
         return None
+    matching = [s for s in candidates if same_colour((s.get("filament") or {}).get("color_hex"), colour)]
+    candidates = matching or candidates
 
     def remaining(spool: dict) -> float:
         value = spool.get("remaining_weight")
@@ -736,17 +796,27 @@ def choose_spool(spools: list[dict]) -> dict | None:
     return min(pool, key=lambda s: (remaining(s), int(s.get("id", 0))))
 
 
-def spools_for_tools(filament_ids: list[str], spools: list[dict]) -> dict[int, int]:
-    """Tool index -> spool id, for every tool whose profile is a Spoolman filament profile."""
-    by_filament: dict[int, list[dict]] = {}
+def spools_for_tools(filament_ids: list[str], spools: list[dict],
+                     colours: list[str] | None = None) -> dict[int, int]:
+    """Tool index -> spool id, for every tool whose profile is a Spoolman filament profile.
+
+    A profile's filament_id names its lead filament; every filament sharing that profile
+    (same orca_profile) offers its spools.
+    """
+    filaments = {int(f["id"]): f for f in ((s.get("filament") or {}) for s in spools) if "id" in f}
+    by_group: dict[str, list[dict]] = {}
     for spool in spools:
-        fid = (spool.get("filament") or {}).get("id")
-        if fid is not None:
-            by_filament.setdefault(int(fid), []).append(spool)
+        filament = spool.get("filament") or {}
+        if "id" in filament:
+            by_group.setdefault(group_key(filament), []).append(spool)
     chosen = {}
     for tool, filament_id in enumerate(filament_ids):
         fid = spoolman_filament_id(filament_id)
-        spool = choose_spool(by_filament.get(fid, [])) if fid is not None else None
+        if fid is None:
+            continue
+        key = group_key(filaments[fid]) if fid in filaments else str(fid)
+        colour = colours[tool] if colours and tool < len(colours) else None
+        spool = choose_spool(by_group.get(key, []), colour)
         if spool is not None:
             chosen[tool] = int(spool["id"])
     return chosen
@@ -805,8 +875,8 @@ def inject_active_spool(lines: list[str], tool_spools: dict[int, int], macro: st
     return out, inserted
 
 
-def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str,
-                             filament_ids: list[str] | None = None) -> list[tuple[int, int]]:
+def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str, filament_ids: list[str] | None = None,
+                             colours: list[str] | None = None) -> list[tuple[int, int]]:
     """Add the active-spool macro to an exported G-code file in place."""
     # newline="" keeps the file's line endings as they are.
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
@@ -814,7 +884,8 @@ def set_active_spool_in_file(path: Path, spoolman: Spoolman, macro: str,
     ids = filament_ids or filament_ids_in_gcode(lines)
     if not any(spoolman_filament_id(i) is not None for i in ids):
         return []
-    tool_spools = spools_for_tools(ids, spoolman.active_spools())
+    colours = colours or config_list_in_gcode(lines, FILAMENT_COLOUR_RE)
+    tool_spools = spools_for_tools(ids, spoolman.active_spools(), colours)
     lines, inserted = inject_active_spool(lines, tool_spools, macro)
     if inserted:
         tmp = path.with_name(path.name + ".spoolman.tmp")
@@ -865,7 +936,8 @@ class Runtime:
         url = cls.settings()["spoolman_url"]
         if not url:
             raise SpoolmanError("Set the Spoolman address in Spoolman Filaments: Settings first.")
-        return Syncer(Spoolman(url), host_catalog(), cls.profile_dir(), cls.storage / "state.json")
+        return Syncer(Spoolman(url), host_catalog(), cls.profile_dir(), cls.storage / "state.json",
+                      delete_live=delete_from_orca)
 
 
 def show(text: str, icon: str = "info") -> None:
@@ -908,6 +980,16 @@ def load_into_orca(report: Report) -> None:
             report.loaded.append(name)
         except Exception as exc:  # older builds without the command, or tools not allowed
             log(f"could not load {name!r} now, it loads at the next start: {exc}")
+
+
+def delete_from_orca(name: str) -> bool:
+    """Delete a profile through OrcaSlicer, so it leaves the running app and the Orca cloud now."""
+    try:
+        orca.host.tools.call("preset_delete", {"type": "filament", "name": name})
+        return True
+    except Exception as exc:
+        log(f"could not delete {name!r} now, it goes at the next start: {exc}")
+        return False
 
 
 def run_push(preset_name: str) -> None:
@@ -1028,7 +1110,7 @@ if orca is not None:
             if event_name(event) != "PresetSaved":
                 return
             name = str(getattr(context, "name", "") or "")
-            if name.endswith("]") and "[Spoolman " in name:
+            if name.endswith("]") and "[Spoolman" in name:
                 timer = threading.Timer(1.0, run_push, args=(name,))
                 timer.daemon = True
                 timer.start()
@@ -1067,11 +1149,12 @@ if orca is not None:
                 return orca.ExecutionResult.skipped("setting the active spool is off")
             try:
                 ids = parse_filament_ids(ctx.config_value("filament_ids"))
+                colours = parse_filament_ids(ctx.config_value("filament_colour"))
             except Exception:  # older builds: read the config block in the G-code instead
-                ids = []
+                ids, colours = [], []
             try:
                 inserted = set_active_spool_in_file(Path(ctx.gcode_path), Spoolman(settings["spoolman_url"], timeout=5),
-                                                    clean_macro(settings["active_spool_macro"]), ids)
+                                                    clean_macro(settings["active_spool_macro"]), ids, colours)
             except SpoolmanError as exc:
                 # Never block an export because Spoolman is down; the print just isn't tracked.
                 log(f"active spool not set: {exc}")

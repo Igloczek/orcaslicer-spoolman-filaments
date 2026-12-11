@@ -7,6 +7,14 @@
   Spoolman filament profile in the print, picking the spool of that filament
   that is in use (most recently used, with filament left). The command is
   configurable in the settings window.
+- New: shared profiles. Spoolman filaments with the same "Orca: Profile"
+  value share one profile; saved edits go to all of them.
+- Synced profiles are loaded into (and removed from) the running OrcaSlicer
+  through its preset commands, so no restart is needed.
+- Fix: filaments with material `PLA+` (or another "plus" type) got no profile;
+  they now use the base type's system profiles.
+- Fix: the plugin failed to load at startup on OrcaSlicer 2.5 because it
+  didn't request the threading permission.
 - `dev/install.py` finds OrcaSlicer's folder on macOS.
 
 ## 0.1.1 — 2026-10-08

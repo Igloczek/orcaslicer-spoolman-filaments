@@ -7,6 +7,10 @@ An OrcaSlicer plugin that keeps one filament profile per
 
 - **One profile per filament, not per spool.** Ten spools of the same PLA give
   you one profile, `SUNLU PLA Matte white [Spoolman 3]`.
+- **Share a profile when you want to.** Give several Spoolman filaments the
+  same **Orca: Profile** value (e.g. `JAYO PLA+` on all ten JAYO colours) and
+  they get one profile, `JAYO PLA+ [Spoolman]`, instead of ten. Leave it
+  empty for a profile of its own. How you group is up to you.
 - **Good defaults.** Each profile starts from the closest OrcaSlicer system
   profile: same vendor, material and modifiers ("Matte", "PRO", "Silk"…) when
   one exists, preferring variants tuned for your current printer, and
@@ -47,8 +51,9 @@ An OrcaSlicer plugin that keeps one filament profile per
    (e.g. `http://192.168.1.50:7912`), check **Test connection**, then
    **Save and sync**.
 4. Allow network access to your Spoolman host when OrcaSlicer asks.
-5. Restart OrcaSlicer when the sync report asks you to. Profiles written
-   while OrcaSlicer runs are loaded at the next start.
+5. New and changed profiles are loaded into the running OrcaSlicer (allow
+   the plugin to use OrcaSlicer's commands when asked). On builds without
+   that, restart OrcaSlicer when the sync report asks you to.
 
 ## Use
 
@@ -62,6 +67,21 @@ An OrcaSlicer plugin that keeps one filament profile per
 
 Settings that have no `orca_<setting>` field in Spoolman stay as edited in the
 profile and are never overwritten by a sync.
+
+## Shared profiles
+
+The plugin adds an **Orca: Profile** text field to Spoolman filaments.
+Filaments with the same value share one profile named `<value> [Spoolman]`:
+
+- It is built from the member with the lowest filament id (vendor,
+  material, temperatures, `orca_<setting>` fields).
+- Saving it in OrcaSlicer writes the changed settings to every member, so
+  they stay alike.
+- For the active spool, the spools of all members count; the one whose
+  colour matches the filament colour of the slot in OrcaSlicer wins, else the
+  most recently used one.
+- Clearing the field gives a filament its own profile again; a shared profile
+  nobody uses any more is deleted.
 
 ## Active spool
 
