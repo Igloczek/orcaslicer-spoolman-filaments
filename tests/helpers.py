@@ -122,6 +122,8 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.profiles = root / "user" / "u1" / "filament"
+        # OrcaSlicer keeps user presets without a parent (all of the plugin's) in base/.
+        self.files = self.profiles / "base"
         self.state = root / "plugin_data" / "state.json"
         self.spoolman = FakeSpoolman(
             [
@@ -138,7 +140,7 @@ class Base(unittest.TestCase):
         return Syncer(self.spoolman, catalog(), self.profiles, self.state, per_spool=False)
 
     def profile(self, name):
-        return json.loads((self.profiles / f"{name}.json").read_text())
+        return json.loads((self.files / f"{name}.json").read_text())
 
 
 GCODE = """; HEADER_BLOCK_START

@@ -10,7 +10,16 @@ from .catalog import Catalog
 from .config import EXTRA_PREFIX, SYNCED
 from .files import read_json, write_json
 from .naming import Target, targets_for
-from .presets import build_preset, edits_in, is_ours, merge, preset_path, remove_preset, save_preset
+from .presets import (
+    adopt_stray_presets,
+    build_preset,
+    edits_in,
+    is_ours,
+    merge,
+    preset_path,
+    remove_preset,
+    save_preset,
+)
 from .spoolman import Spoolman, SpoolmanError
 from .values import canonical, encode_extra
 
@@ -123,6 +132,7 @@ class Syncer:
         if report.fields_added:
             fields = self.spoolman.fields()
         self.folder.mkdir(parents=True, exist_ok=True)
+        replaced = adopt_stray_presets(self.folder)
         targets = targets_for(spools, self.per_spool, self.catalog.names())
 
         # Edits saved in OrcaSlicer go to Spoolman first, so every preset sharing those settings
@@ -208,6 +218,11 @@ class Syncer:
             save_preset(path, preset)
             (report.updated if saved else report.created).append(name)
 
+        # Presets whose update earlier versions left where OrcaSlicer doesn't look: load them now.
+        report.updated += [
+            n for n in replaced if n not in report.updated + report.created and n in self.names(new_state)
+        ]
+
         in_use = {entry["name"] for entry in new_state.values()}
         for key, known in state.items():
             if key in new_state or known.get("name") in in_use:
@@ -226,6 +241,10 @@ class Syncer:
 
         self.save_state(new_state)
         return report
+
+    @staticmethod
+    def names(state: dict) -> set[str]:
+        return {entry["name"] for entry in state.values() if entry.get("name") and not entry.get("removed")}
 
     def push_saved(self, name: str) -> Report:
         """Write the settings of a preset just saved in OrcaSlicer to Spoolman."""
