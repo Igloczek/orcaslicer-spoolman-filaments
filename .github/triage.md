@@ -41,3 +41,7 @@ This repository runs ~99% autonomously under `AGENTS.md`. A real bug or an in-sc
 - A fix for a reported bug ships as a patch release once merged; the issue then gets a new marked comment with the version, the download link and what to report back. Everything else ships in the Wednesday release. Promise no dates. Link users to the GitHub release.
 - Close an issue as fixed only after the release that ships it, with a new marked "Fixed in X.Y.Z" comment. If a user reports the problem again on that version, reopen it.
 - Every agent comment starts with the marker in `AGENTS.md` ("GitHub communication"). News goes in a new comment, never an edit.
+
+## When a reporter confirms it works
+
+When a reporter confirms that a fix, workaround or answer works (in an issue, a Discussion or a PR conversation, including after a "Fixed in X.Y.Z" comment), reply once with a marked thank-you. If they haven't starred the repo (`gh api repos/Igloczek/spoolman-for-orcaslicer/stargazers --paginate --jq '.[].login' | grep -ix '<login>'`) and were never asked before in this repo, the same comment adds one sentence, for example: "Glad it's working! If the project is useful to you, a ⭐ on the repo would be much appreciated: it helps others find it and shows that it's actively maintained." Otherwise just thank them. Never ask before they confirm, never tie help to a star, never follow up (see "GitHub communication" in [`AGENTS.md`](../AGENTS.md)).
