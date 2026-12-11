@@ -1,0 +1,7 @@
+#!/bin/sh
+# Everything CI runs: lint, format check, tests. Needs uv (for ruff) and Python 3.10+.
+set -e
+cd "$(dirname "$0")/.."
+uvx ruff check .
+uvx ruff format --check .
+python3 -m unittest discover -s tests

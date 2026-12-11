@@ -1,10 +1,14 @@
 # Changelog
 
-## 0.1.0 — 2026-12-11
+All notable changes are documented here. This project follows Semantic Versioning.
+
+## 0.1.0 - 2026-12-11
 
 First preview. Needs OrcaSlicer 2.5 or newer; live updates and the Spoolman
 tab need a 2.6 nightly build. 1.0.0 follows once OrcaSlicer 2.6 is released
 and every feature is tested on it.
+
+### Added
 
 - One preset per spool, named with the filament left, e.g.
   `JAYO PLA+ Black · 550 g`. Names stay current while OrcaSlicer runs and

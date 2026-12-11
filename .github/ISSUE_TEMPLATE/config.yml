@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Igloczek/spoolman-for-orcaslicer/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue.
+  - name: OrcaSlicer problem
+    url: https://github.com/OrcaSlicer/OrcaSlicer/issues
+    about: Problems with OrcaSlicer itself, not this plugin.
+  - name: Spoolman problem
+    url: https://github.com/Donkie/Spoolman/issues
+    about: Problems with Spoolman itself, not this plugin.
