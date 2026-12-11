@@ -32,10 +32,11 @@ import shutil
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 try:
     import orca
@@ -62,8 +63,13 @@ MODES = ("spool", "filament")
 # active-spool command in the G-code), the slicer's estimate is booked on export, or not at all.
 BOOKING = ("printer", "estimate", "off")
 BOOKED_DAYS = 7  # the same G-code exported again within this many days isn't booked twice
-DEFAULTS = {"spoolman_url": "", "profiles": "spool", "sync_on_startup": True,
-            "booking": "printer", "active_spool_macro": DEFAULT_MACRO}
+DEFAULTS = {
+    "spoolman_url": "",
+    "profiles": "spool",
+    "sync_on_startup": True,
+    "booking": "printer",
+    "active_spool_macro": DEFAULT_MACRO,
+}
 
 # The settings that get a Spoolman extra field and sync both ways: key -> (label, type, unit).
 # Only these are ever read from Spoolman, so whoever can edit Spoolman can't, say, put start
@@ -118,12 +124,33 @@ PERCENTS = {"filament_retract_before_wipe"}
 PLATE_TEMPS = [k for k in SYNCED if k.endswith(("plate_temp", "plate_temp_initial_layer"))]
 
 # Keys of a system profile that describe that profile, not the filament.
-NOT_COPIED = {"inherits", "compatible_printers", "compatible_printers_condition", "compatible_prints",
-              "compatible_prints_condition", "filament_settings_id", "filament_id", "setting_id", "name",
-              "from", "instantiation", "description", "version", "renamed_from"}
+NOT_COPIED = {
+    "inherits",
+    "compatible_printers",
+    "compatible_printers_condition",
+    "compatible_prints",
+    "compatible_prints_condition",
+    "filament_settings_id",
+    "filament_id",
+    "setting_id",
+    "name",
+    "from",
+    "instantiation",
+    "description",
+    "version",
+    "renamed_from",
+}
 # Keys the plugin always sets; a different value in the file is never an edit made in OrcaSlicer.
-OURS = {"name", "inherits", "from", "version", "filament_id", "filament_settings_id",
-        "compatible_printers", "compatible_printers_condition"}
+OURS = {
+    "name",
+    "inherits",
+    "from",
+    "version",
+    "filament_id",
+    "filament_settings_id",
+    "compatible_printers",
+    "compatible_printers_condition",
+}
 
 
 def log(message: str) -> None:
@@ -135,6 +162,7 @@ class SpoolmanError(RuntimeError):
 
 
 # --- Spoolman ------------------------------------------------------------------------------------
+
 
 def normalize_url(url: str) -> str:
     url = (url or "").strip().rstrip("/")
@@ -164,7 +192,8 @@ class Spoolman:
             raise SpoolmanError(f"Not an http(s) address: {self.shown_url}")
         # HTTPSConnection checks the certificate against the system's CAs.
         connection = (http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection)(
-            parts.hostname, parts.port, timeout=self.timeout)
+            parts.hostname, parts.port, timeout=self.timeout
+        )
         headers = {"Accept": "application/json"}
         if parts.username is not None:  # https://user:pass@host -> HTTP Basic auth
             login = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password or '')}"
@@ -174,8 +203,9 @@ class Spoolman:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         try:
-            connection.request(method, urllib.parse.urlunsplit(("", "", parts.path, parts.query, "")),
-                               body=data, headers=headers)
+            connection.request(
+                method, urllib.parse.urlunsplit(("", "", parts.path, parts.query, "")), body=data, headers=headers
+            )
             response = connection.getresponse()
             payload = response.read()
         except OSError as exc:
@@ -187,13 +217,17 @@ class Spoolman:
         try:
             return json.loads(payload) if payload else None
         except ValueError as exc:
-            raise SpoolmanError(f"Spoolman {method} {path} didn't answer with JSON; "
-                                f"is {self.shown_url} Spoolman's address?") from exc
+            raise SpoolmanError(
+                f"Spoolman {method} {path} didn't answer with JSON; is {self.shown_url} Spoolman's address?"
+            ) from exc
 
     def spools(self) -> list[dict]:
         """Every spool that isn't archived, with its filament."""
-        return [s for s in self.request("GET", "/api/v1/spool?allow_archived=false") or []
-                if isinstance(s, dict) and not s.get("archived")]
+        return [
+            s
+            for s in self.request("GET", "/api/v1/spool?allow_archived=false") or []
+            if isinstance(s, dict) and not s.get("archived")
+        ]
 
     def fields(self) -> dict[str, dict]:
         return {f["key"]: f for f in self.request("GET", "/api/v1/field/filament") or []}
@@ -201,13 +235,24 @@ class Spoolman:
     def add_missing_fields(self, existing: dict[str, dict]) -> list[str]:
         """Create the extra fields the plugin uses that Spoolman doesn't have yet."""
         added, order = [], 100 + len(existing)
-        wanted = [(EXTRA_PREFIX + key, {"name": f"Orca: {label}", "field_type": kind,
-                                        **({"unit": unit} if unit and kind in ("integer", "float") else {}),
-                                        **({"choices": CHOICES[key], "multi_choice": False}
-                                           if kind == "choice" else {})})
-                  for key, (label, kind, unit) in SYNCED.items()]
-        wanted.append((SHARE_FIELD, {"name": "Orca: Profile (filaments with the same value share settings)",
-                                     "field_type": "text"}))
+        wanted = [
+            (
+                EXTRA_PREFIX + key,
+                {
+                    "name": f"Orca: {label}",
+                    "field_type": kind,
+                    **({"unit": unit} if unit and kind in ("integer", "float") else {}),
+                    **({"choices": CHOICES[key], "multi_choice": False} if kind == "choice" else {}),
+                },
+            )
+            for key, (label, kind, unit) in SYNCED.items()
+        ]
+        wanted.append(
+            (
+                SHARE_FIELD,
+                {"name": "Orca: Profile (filaments with the same value share settings)", "field_type": "text"},
+            )
+        )
         for key, definition in wanted:
             if key not in existing:
                 self.request("POST", f"/api/v1/field/filament/{key}", {**definition, "order": order})
@@ -236,6 +281,7 @@ class Spoolman:
 
 
 # --- Values --------------------------------------------------------------------------------------
+
 
 def decode_extra(value: Any) -> Any:
     """Spoolman extra values are JSON, sometimes encoded more than once."""
@@ -345,6 +391,7 @@ def safe_name(name: str) -> str:
 
 # --- Presets -------------------------------------------------------------------------------------
 
+
 @dataclass
 class SystemFilament:
     name: str
@@ -356,6 +403,7 @@ class SystemFilament:
 @dataclass
 class Catalog:
     """OrcaSlicer's system filament profiles, which presets are built from."""
+
     filaments: list[SystemFilament]
     config_of: Callable[[str], dict[str, str]]
 
@@ -378,8 +426,7 @@ def closest_system_profile(catalog: Catalog, filament: dict, material: str) -> s
             score = 0
         else:
             continue
-        modifiers = (set(words(candidate.name.split(" @")[0])) - set(words(candidate.vendor))
-                     - set(words(material)))
+        modifiers = set(words(candidate.name.split(" @")[0])) - set(words(candidate.vendor)) - set(words(material))
         score += 3 * len(modifiers & hints) - 3 * len(modifiers - hints)
         score += 2 if candidate.compatible else -5
         # On a tie the printer's own variant ("@Elegoo Centauri") beats the portable "@System".
@@ -414,7 +461,7 @@ def spool_preset_name(spool: dict) -> str:
     parts = [] if vendor and name.lower().startswith(vendor.lower()) else [vendor]
     if material and material.lower() not in name.lower():
         parts.append(material)
-    label = safe_name(' '.join(parts + [name])) or "Spool"
+    label = safe_name(" ".join([*parts, name])) or "Spool"
     grams = spool.get("remaining_weight")
     if isinstance(grams, (int, float)):
         label += f" · {max(0, round(grams / GRAM_STEP) * GRAM_STEP)} g"
@@ -433,7 +480,7 @@ def filament_preset_name(group: list[dict]) -> str:
     return safe_name(name) or "Filament"
 
 
-def unique_names(targets: list["Target"], taken: set[str] = frozenset()) -> list["Target"]:
+def unique_names(targets: list[Target], taken: set[str] = frozenset()) -> list[Target]:
     """OrcaSlicer knows presets by name only. Names that two presets would share (two spools of one
     filament with the same grams left), or that a system preset already has (`taken`), get the
     Spoolman id: 'JAYO PLA+ Grey #19 · 1100 g'."""
@@ -443,9 +490,10 @@ def unique_names(targets: list["Target"], taken: set[str] = frozenset()) -> list
     taken_lower = {t.lower() for t in taken}
     for target in targets:
         if count[target.name.lower()] > 1 or target.name.lower() in taken_lower:
-            tag = "#" + target.filament_id[len(ID_PREFIX):].lstrip("S")
-            target.name = (target.name.replace(" · ", f" {tag} · ", 1) if " · " in target.name
-                           else f"{target.name} {tag}")
+            tag = "#" + target.filament_id[len(ID_PREFIX) :].lstrip("S")
+            target.name = (
+                target.name.replace(" · ", f" {tag} · ", 1) if " · " in target.name else f"{target.name} {tag}"
+            )
     return targets
 
 
@@ -453,6 +501,7 @@ def unique_names(targets: list["Target"], taken: set[str] = frozenset()) -> list
 class Target:
     """A preset the sync keeps: its state key, name and id, the filament it's built from, and the
     filaments its edits go to."""
+
     key: str
     name: str
     filament_id: str
@@ -472,22 +521,35 @@ def _targets(spools: list[dict], per_spool: bool) -> list[Target]:
             filaments.setdefault(int(filament["id"]), filament)
     groups = share_groups(filaments)
     if not per_spool:
-        return [Target(key, filament_preset_name(group), f"{ID_PREFIX}{int(group[0]['id'])}", group[0],
-                       [int(f["id"]) for f in group]) for key, group in groups.items()]
+        return [
+            Target(
+                key,
+                filament_preset_name(group),
+                f"{ID_PREFIX}{int(group[0]['id'])}",
+                group[0],
+                [int(f["id"]) for f in group],
+            )
+            for key, group in groups.items()
+        ]
     targets = []
     for spool in sorted(spools, key=lambda s: int(s.get("id", 0))):
         filament = spool.get("filament") or {}
         if spool.get("archived") or "id" not in filament:
             continue
         # Built from the spool's own filament (its colour, temperatures).
-        targets.append(Target(f"spool:{int(spool['id'])}", spool_preset_name(spool),
-                              f"{ID_PREFIX}S{int(spool['id'])}", filament,
-                              [int(f["id"]) for f in groups[share_key(filament)]]))
+        targets.append(
+            Target(
+                f"spool:{int(spool['id'])}",
+                spool_preset_name(spool),
+                f"{ID_PREFIX}S{int(spool['id'])}",
+                filament,
+                [int(f["id"]) for f in groups[share_key(filament)]],
+            )
+        )
     return targets
 
 
-def build_preset(catalog: Catalog, filament: dict, name: str, filament_id: str,
-                 version: str) -> tuple[dict, str]:
+def build_preset(catalog: Catalog, filament: dict, name: str, filament_id: str, version: str) -> tuple[dict, str]:
     """The preset for a filament, and the system profile it started from.
 
     Lowest to highest precedence: the closest system profile (copied, not inherited: OrcaSlicer
@@ -501,8 +563,9 @@ def build_preset(catalog: Catalog, filament: dict, name: str, filament_id: str,
         parent = closest_system_profile(catalog, filament, material)
     if parent is None:
         raise SpoolmanError(f"No OrcaSlicer system profile for material {material!r} ({filament.get('name')})")
-    preset: dict[str, Any] = {k: v for k, v in catalog.config_of(parent).items()
-                              if k not in NOT_COPIED and v is not None}
+    preset: dict[str, Any] = {
+        k: v for k, v in catalog.config_of(parent).items() if k not in NOT_COPIED and v is not None
+    }
 
     def put(key: str, value: Any) -> None:
         if value is not None and value != "":
@@ -523,7 +586,7 @@ def build_preset(catalog: Catalog, filament: dict, name: str, filament_id: str,
         for key in PLATE_TEMPS:
             put(key, filament["settings_bed_temp"])
     for field_key, raw in (filament.get("extra") or {}).items():
-        setting = field_key[len(EXTRA_PREFIX):]
+        setting = field_key[len(EXTRA_PREFIX) :]
         if not field_key.startswith(EXTRA_PREFIX) or setting not in SYNCED:
             continue
         value = decode_extra(raw)
@@ -534,9 +597,18 @@ def build_preset(catalog: Catalog, filament: dict, name: str, filament_id: str,
                 preset[setting] = [str(v) for v in value]
         elif not (isinstance(value, str) and value.strip('"') == ""):
             put(setting, f"{as_setting(value)}%" if setting in PERCENTS else value)
-    preset.update({"name": name, "inherits": "", "from": "User", "version": version,
-                   "filament_id": filament_id, "filament_settings_id": [name],
-                   "compatible_printers": [], "compatible_printers_condition": ""})
+    preset.update(
+        {
+            "name": name,
+            "inherits": "",
+            "from": "User",
+            "version": version,
+            "filament_id": filament_id,
+            "filament_settings_id": [name],
+            "compatible_printers": [],
+            "compatible_printers_condition": "",
+        }
+    )
     return preset, parent
 
 
@@ -544,8 +616,11 @@ def edits_in(saved: dict | None, last_built: dict | None) -> list[str]:
     """Keys of the preset changed in OrcaSlicer since the plugin last wrote it."""
     if not saved or not last_built:
         return []
-    return [key for key, value in saved.items()
-            if key not in OURS and key in last_built and canonical(value) != canonical(last_built[key])]
+    return [
+        key
+        for key, value in saved.items()
+        if key not in OURS and key in last_built and canonical(value) != canonical(last_built[key])
+    ]
 
 
 def merge(built: dict, saved: dict | None, edits: list[str]) -> dict:
@@ -558,6 +633,7 @@ def merge(built: dict, saved: dict | None, edits: list[str]) -> dict:
 
 
 # --- Files ---------------------------------------------------------------------------------------
+
 
 def read_json(path: Path) -> dict | None:
     try:
@@ -586,8 +662,9 @@ def read_info(path: Path) -> dict[str, str]:
 
 
 def write_info(path: Path, info: dict[str, str]) -> None:
-    path.write_text("".join(f"{k} = {info.get(k, '')}\n"
-                            for k in ("sync_info", "user_id", "setting_id", "base_id", "updated_time")))
+    path.write_text(
+        "".join(f"{k} = {info.get(k, '')}\n" for k in ("sync_info", "user_id", "setting_id", "base_id", "updated_time"))
+    )
 
 
 def preset_path(folder: Path, name: str) -> Path:
@@ -633,6 +710,7 @@ def save_preset(path: Path, preset: dict) -> None:
 
 # --- Sync ----------------------------------------------------------------------------------------
 
+
 @dataclass
 class Report:
     created: list[str] = field(default_factory=list)
@@ -655,10 +733,19 @@ class Report:
         return any(n not in self.loaded for n in self.created + self.updated + self.removed)
 
     def summary(self) -> str:
-        sections = [f"{label}:\n  " + "\n  ".join(items) for label, items in (
-            ("Added", self.created), ("Updated", self.updated), ("Renamed", self.renamed),
-            ("Removed", self.removed), ("Saved to Spoolman", self.pushed),
-            ("New Spoolman fields", self.fields_added), ("Errors", self.errors)) if items]
+        sections = [
+            f"{label}:\n  " + "\n  ".join(items)
+            for label, items in (
+                ("Added", self.created),
+                ("Updated", self.updated),
+                ("Renamed", self.renamed),
+                ("Removed", self.removed),
+                ("Saved to Spoolman", self.pushed),
+                ("New Spoolman fields", self.fields_added),
+                ("Errors", self.errors),
+            )
+            if items
+        ]
         if not sections:
             return "Your Spoolman presets are up to date."
         if self.needs_restart:
@@ -674,10 +761,17 @@ class Syncer:
     False when it can't.
     """
 
-    def __init__(self, spoolman: Spoolman, catalog: Catalog, folder: Path, state_path: Path,
-                 per_spool: bool = True, version: str = "2.5.0.0",
-                 delete_live: Callable[[str], bool] | None = None,
-                 rename_live: Callable[[str, str], bool] | None = None):
+    def __init__(
+        self,
+        spoolman: Spoolman,
+        catalog: Catalog,
+        folder: Path,
+        state_path: Path,
+        per_spool: bool = True,
+        version: str = "2.5.0.0",
+        delete_live: Callable[[str], bool] | None = None,
+        rename_live: Callable[[str, str], bool] | None = None,
+    ):
         self.spoolman, self.catalog, self.folder, self.state_path = spoolman, catalog, folder, state_path
         self.per_spool, self.version = per_spool, version
         self.delete_live, self.rename_live = delete_live, rename_live
@@ -689,8 +783,9 @@ class Syncer:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(self.state_path, state)
 
-    def push(self, fids: list[int], saved: dict, edits: list[str], fields: dict[str, dict],
-             report: Report) -> dict[str, str]:
+    def push(
+        self, fids: list[int], saved: dict, edits: list[str], fields: dict[str, dict], report: Report
+    ) -> dict[str, str]:
         """Write edited settings to the Spoolman filaments sharing them; returns the extra written."""
         extra = {}
         for key in edits:
@@ -706,7 +801,7 @@ class Syncer:
         if extra:
             for fid in fids:
                 self.spoolman.set_filament_extra(fid, extra)
-            report.pushed.append(f"{saved.get('name', fids[0])}: " + ", ".join(k[len(EXTRA_PREFIX):] for k in extra))
+            report.pushed.append(f"{saved.get('name', fids[0])}: " + ", ".join(k[len(EXTRA_PREFIX) :] for k in extra))
         return extra
 
     def sync(self, live: bool = False) -> Report:
@@ -755,7 +850,9 @@ class Syncer:
             filament = target.filament
             filament = dict(filament, extra={**(filament.get("extra") or {}), **pushed.get(int(filament["id"]), {})})
 
-            def build(name: str, saved: dict | None, edits: list[str]) -> tuple[dict, str, dict]:
+            def build(
+                name: str, saved: dict | None, edits: list[str], filament: dict = filament, target: Target = target
+            ) -> tuple[dict, str, dict]:
                 built, parent = build_preset(self.catalog, filament, name, target.filament_id, self.version)
                 return built, parent, merge(built, saved, edits)
 
@@ -769,8 +866,10 @@ class Syncer:
                     report.stale += 1
                 for checked in {path, old_path}:
                     if not is_ours(checked):
-                        raise SpoolmanError(f"{checked.name} is a preset of yours, not a Spoolman one; "
-                                            "rename it to let the plugin manage this spool")
+                        raise SpoolmanError(
+                            f"{checked.name} is a preset of yours, not a Spoolman one; "
+                            "rename it to let the plugin manage this spool"
+                        )
                 saved, edits = found.get(target.key) or (read_json(old_path), [])
                 built, parent, preset = build(name, saved, edits)
             except SpoolmanError as exc:
@@ -785,16 +884,19 @@ class Syncer:
                     remove_preset(old_path)  # usually gone already with OrcaSlicer's delete
                     report.renamed.append(f"{old_name} → {name}")
                     report.loaded.append(name)
-                    new_state[target.key] = {"name": name, "parent": parent, "built": built,
-                                             "shares_with": target.shares_with}
+                    new_state[target.key] = {
+                        "name": name,
+                        "parent": parent,
+                        "built": built,
+                        "shares_with": target.shares_with,
+                    }
                     continue
                 path.unlink(missing_ok=True)
                 report.stale += 1
                 name, path = old_name, old_path
                 built, parent, preset = build(name, saved, edits)
 
-            new_state[target.key] = {"name": name, "parent": parent, "built": built,
-                                     "shares_with": target.shares_with}
+            new_state[target.key] = {"name": name, "parent": parent, "built": built, "shares_with": target.shares_with}
             if saved == preset and old_path == path:
                 continue
             if old_path != path:
@@ -888,15 +990,15 @@ def option_in_gcode(lines: list[str], pattern: re.Pattern) -> list[str]:
 
 def spool_of_preset(filament_id: str) -> int | None:
     """SPOOLMAN_S<n> (a spool's preset) -> n."""
-    if filament_id.startswith(ID_PREFIX + "S") and filament_id[len(ID_PREFIX) + 1:].isdigit():
-        return int(filament_id[len(ID_PREFIX) + 1:])
+    if filament_id.startswith(ID_PREFIX + "S") and filament_id[len(ID_PREFIX) + 1 :].isdigit():
+        return int(filament_id[len(ID_PREFIX) + 1 :])
     return None
 
 
 def filament_of_preset(filament_id: str) -> int | None:
     """SPOOLMAN_<n> (a filament's preset) -> n."""
-    if filament_id.startswith(ID_PREFIX) and filament_id[len(ID_PREFIX):].isdigit():
-        return int(filament_id[len(ID_PREFIX):])
+    if filament_id.startswith(ID_PREFIX) and filament_id[len(ID_PREFIX) :].isdigit():
+        return int(filament_id[len(ID_PREFIX) :])
     return None
 
 
@@ -928,8 +1030,7 @@ def likeliest_spool(spools: list[dict], colour: str | None = None) -> dict | Non
     return min(pool, key=lambda s: (left(s), int(s.get("id", 0))))
 
 
-def spools_by_tool(filament_ids: list[str], spools: list[dict],
-                   colours: list[str] | None = None) -> dict[int, int]:
+def spools_by_tool(filament_ids: list[str], spools: list[dict], colours: list[str] | None = None) -> dict[int, int]:
     """Tool index -> spool id for every tool printing with a Spoolman preset."""
     filaments = {int(f["id"]): f for f in ((s.get("filament") or {}) for s in spools) if "id" in f}
     by_share: dict[str, list[dict]] = {}
@@ -999,8 +1100,9 @@ def add_active_spool(lines: list[str], spools: dict[int, int], macro: str) -> tu
     return out, added
 
 
-def add_active_spool_to_file(path: Path, spoolman: Spoolman, macro: str, filament_ids: list[str] | None = None,
-                             colours: list[str] | None = None) -> list[tuple[int, int]]:
+def add_active_spool_to_file(
+    path: Path, spoolman: Spoolman, macro: str, filament_ids: list[str] | None = None, colours: list[str] | None = None
+) -> list[tuple[int, int]]:
     """Add the active-spool macro to an exported G-code file, in place."""
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:  # keep line endings
         lines = fh.read().splitlines(keepends=True)
@@ -1040,7 +1142,7 @@ def grams_by_tool(lines: list[str], tools: int) -> dict[int, float]:
         if match and not used:
             used = [int(v) - 1 for v in match.group(1).split(",") if v.strip().isdigit()]
     if used and len(used) == len(grams):
-        pairs = zip(used, grams)
+        pairs = zip(used, grams, strict=False)
     elif len(grams) == tools or (len(grams) == 1 and tools <= 1):
         pairs = enumerate(grams)
     else:
@@ -1056,15 +1158,24 @@ def gcode_fingerprint(lines: list[str]) -> str:
     return digest.hexdigest()
 
 
-def book_estimate(lines: list[str], spoolman: Spoolman, filament_ids: list[str], colours: list[str],
-                  ledger_path: Path, now: float | None = None) -> list[tuple[int, int, float]]:
+def book_estimate(
+    lines: list[str],
+    spoolman: Spoolman,
+    filament_ids: list[str],
+    colours: list[str],
+    ledger_path: Path,
+    now: float | None = None,
+) -> list[tuple[int, int, float]]:
     """Book the slicer's estimate of each Spoolman spool's use to it, once per G-code.
     Returns (tool, spool, grams) booked."""
     if not any(spool_of_preset(i) is not None or filament_of_preset(i) is not None for i in filament_ids):
         return []
     now = time.time() if now is None else now
-    ledger = {k: v for k, v in (read_json(ledger_path) or {}).items()
-              if isinstance(v, (int, float)) and now - v < BOOKED_DAYS * 86400}
+    ledger = {
+        k: v
+        for k, v in (read_json(ledger_path) or {}).items()
+        if isinstance(v, (int, float)) and now - v < BOOKED_DAYS * 86400
+    }
     fingerprint = gcode_fingerprint(lines)
     if fingerprint in ledger:
         return []
@@ -1096,14 +1207,19 @@ stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12
 
 def spoolman_tab_html(url: str) -> str:
     """Spoolman's own web UI, full size; a hint while no address is set."""
-    body = (f'<iframe src="{escape(url, quote=True)}" allow="clipboard-write"></iframe>' if url else
-            "<p>Set your Spoolman address in Spoolman Settings (Space, then type Spoolman), "
-            "then come back to this tab.</p>")
-    return ("<!doctype html><html><head><meta charset='utf-8'><style>"
-            "html,body{margin:0;height:100%;background:#1c1c1f}"
-            "iframe{border:0;width:100%;height:100%;display:block}"
-            "p{color:#a0a4ab;font:14px/1.5 system-ui,sans-serif;padding:24px;margin:0}"
-            f"</style></head><body>{body}</body></html>")
+    body = (
+        f'<iframe src="{escape(url, quote=True)}" allow="clipboard-write"></iframe>'
+        if url
+        else "<p>Set your Spoolman address in Spoolman Settings (Space, then type Spoolman), "
+        "then come back to this tab.</p>"
+    )
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'><style>"
+        "html,body{margin:0;height:100%;background:#1c1c1f}"
+        "iframe{border:0;width:100%;height:100%;display:block}"
+        "p{color:#a0a4ab;font:14px/1.5 system-ui,sans-serif;padding:24px;margin:0}"
+        f"</style></head><body>{body}</body></html>"
+    )
 
 
 SETTINGS_HTML = """<!doctype html>
@@ -1170,11 +1286,14 @@ window.orca.onMessage((msg) => { if (msg && msg.action === "status") status(msg.
 
 ICON_INLINE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs><linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#3a4a63"/><stop offset="1" stop-color="#141a24"/></linearGradient><radialGradient id="gl" cx="0.42" cy="0.42" r="0.55"><stop offset="0" stop-color="#ffffff" stop-opacity="0.3"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient><filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-opacity=".45"/></filter></defs><rect width="256" height="256" rx="56" fill="url(#bg)"/><rect width="256" height="256" rx="56" fill="url(#gl)"/><rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="2"/><g transform="translate(112,122) scale(4.0) translate(-32.1,-32)"><path d="M13.84,50.354a19.7,19.7,0,0,0,13.883,5.79A19.944,19.944,0,0,0,41.858,22.182Z" style="fill:#292826"/><path d="M41.858,22.181,13.84,50.354l.061.059A220.548,220.548,0,0,0,46.378,29.277a19.964,19.964,0,0,0-4.52-7.1" style="fill:#009789"/><path d="M36.381,7.856A19.943,19.943,0,0,0,22.327,41.818L50.345,13.646a19.693,19.693,0,0,0-13.964-5.79" style="fill:#292826"/><path d="M36.381,7.856A19.636,19.636,0,0,0,26.04,10.782a22.742,22.742,0,0,0-5.91-.745,23.084,23.084,0,0,0-9.477,2.124.632.632,0,0,0,.129,1.191,13.52,13.52,0,0,1,8.069,5.137A20.06,20.06,0,0,0,17.41,33.534a19.873,19.873,0,0,1,2-3.488c1.819-2.5,3.743-3.8,6.585-5.723,2.093-1.416,5-3.077,13.359-6.512a28.421,28.421,0,0,0,6.12-2.821c1.4-.831,2.461-1.615,2.8-2.842.024-.086.045-.172.065-.256A19.655,19.655,0,0,0,36.381,7.856" style="fill:#262523"/><path d="M39.69,14.551c.727,1.285-.728,3.495-3.249,4.937s-5.154,1.569-5.88.284.727-3.495,3.248-4.937,5.154-1.569,5.881-.284" style="fill:#fff"/></g><g filter="url(#sh)"><circle cx="184" cy="184" r="57" fill="#dc7734"/><g transform="translate(184,184) scale(48)"><g transform="scale(0.011111111111111112) translate(-110,-110)"><g id="bajrpvpoPMPegFQ9fLbAW"><path style="stroke:#598ec7;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#343434;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M 0 -22.46181 C 12.39892 -22.46181 22.46181 -12.39892 22.46181 0 C 22.46181 12.39892 12.39892 22.46181 0 22.46181 C -12.39892 22.46181 -22.46181 12.39892 -22.46181 0 C -22.46181 -12.39892 -12.39892 -22.46181 0 -22.46181 z" transform="matrix(4.0068 0 0 4.0068 110 110) translate(0, 0)" vector-effect="non-scaling-stroke"/></g><g id="uzP7ffSaxXnc8ieJ8GKAi"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(-0.6562947252 0.6562947252 -0.6562947252 -0.6562947252 170 110) translate(-7.913e-7, 0.0000091739)" vector-effect="non-scaling-stroke"/></g><g id="sLvjm8ckG9Tn4B020NjmX"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(-0.6562947251 0.6562947251 -0.6562947251 -0.6562947251 158.4921266728 110.0839790702) translate(-0.0000037498, -3.945e-7)" vector-effect="non-scaling-stroke"/></g><g id="itojFe0oOsJTunxHV6_ba"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(-0.2402205418 -0.8965152669 0.8965152669 -0.2402205418 81.095890411 162.7397260274) translate(-7.913e-7, 0.0000091739)" vector-effect="non-scaling-stroke"/></g><g id="-SRJJg6dkRVX31Lo1Y4pF"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(-0.2402205418 -0.8965152669 0.8965152669 -0.2402205418 86.7770990664 152.7316258474) translate(-0.0000037498, -3.945e-7)" vector-effect="non-scaling-stroke"/></g><g id="Okowo2lxooMVge1Zf9juM"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(0.8965152669 0.2402205418 -0.2402205418 0.8965152669 80.6849315069 58.4840992287) translate(-7.913e-7, 0.0000091739)" vector-effect="non-scaling-stroke"/></g><g id="9DKPKJNmrFA1_5WNxgrse"><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(0.8965152669 0.2402205418 -0.2402205418 0.8965152669 86.5115961787 68.4082203385) translate(-0.0000037498, -3.945e-7)" vector-effect="non-scaling-stroke"/></g></g></g></g></svg>"""
 
-LIVE_NOTE = ("Loading changes without a restart needs an OrcaSlicer 2.6 nightly build. On this version, "
-             "restart OrcaSlicer after a sync that changes presets.")
+LIVE_NOTE = (
+    "Loading changes without a restart needs an OrcaSlicer 2.6 nightly build. On this version, "
+    "restart OrcaSlicer after a sync that changes presets."
+)
 
 
 # --- OrcaSlicer ----------------------------------------------------------------------------------
+
 
 class Plugin:
     """Process-wide state: storage, settings, one sync at a time, the re-sync thread."""
@@ -1241,9 +1360,15 @@ class Plugin:
         settings = cls.settings()
         if not settings["spoolman_url"]:
             raise SpoolmanError("Set your Spoolman address in Spoolman Settings first.")
-        return Syncer(Spoolman(settings["spoolman_url"]), system_catalog(), cls.preset_folder(),
-                      cls.storage / "state.json", per_spool=settings["profiles"] != "filament",
-                      delete_live=delete_in_orca, rename_live=rename_in_orca)
+        return Syncer(
+            Spoolman(settings["spoolman_url"]),
+            system_catalog(),
+            cls.preset_folder(),
+            cls.storage / "state.json",
+            per_spool=settings["profiles"] != "filament",
+            delete_live=delete_in_orca,
+            rename_live=rename_in_orca,
+        )
 
 
 def system_catalog() -> Catalog:
@@ -1252,9 +1377,14 @@ def system_catalog() -> Catalog:
     for name in collection.preset_names():
         preset = collection.find_preset(name)
         if preset is not None and preset.is_system and preset.is_visible:
-            filaments.append(SystemFilament(name, first_value(preset.config_value("filament_vendor")),
-                                            first_value(preset.config_value("filament_type")),
-                                            bool(preset.is_compatible)))
+            filaments.append(
+                SystemFilament(
+                    name,
+                    first_value(preset.config_value("filament_vendor")),
+                    first_value(preset.config_value("filament_type")),
+                    bool(preset.is_compatible),
+                )
+            )
 
     def config_of(name: str) -> dict[str, str]:
         preset = collection.find_preset(name)
@@ -1316,8 +1446,9 @@ def rename_in_orca(old: str, new: str) -> bool:
     try:
         for row in (run_command("filament_list", {}) or {}).get("filaments", []):
             if str(row.get("preset") or "") == old and not row.get("mixed"):
-                run_command("preset_select", {"type": "filament", "name": new,
-                                              "filament_slot": int(row["filament_slot"])})
+                run_command(
+                    "preset_select", {"type": "filament", "name": new, "filament_slot": int(row["filament_slot"])}
+                )
     except Exception as exc:  # e.g. unsaved edits to the old preset: keep it for now
         log(f"couldn't move the slots from {old!r} to {new!r}: {exc}")
         delete_in_orca(new)
@@ -1349,7 +1480,7 @@ def message(text: str, icon: str = "info") -> None:
 
 def notify(text: str) -> None:
     try:
-        levels = getattr(orca.host.ui, "NotificationLevel", None) or getattr(orca, "NotificationLevel")
+        levels = getattr(orca.host.ui, "NotificationLevel", None) or orca.NotificationLevel
         orca.host.ui.push_notification(levels.Info, text)
     except Exception as exc:
         log(f"notification failed: {exc}: {text}")
@@ -1369,8 +1500,10 @@ def sync_now(automatic: bool, live: bool) -> None:
         if not automatic or report.created or report.updated or report.removed or report.errors:
             message(report.summary(), icon="warning" if report.errors else "info")
         if automatic and not live and report.stale:
-            notify(f"Spoolman: {report.stale} spool(s) changed. Press Space and run Sync Spoolman "
-                   "to update the filament list.")
+            notify(
+                f"Spoolman: {report.stale} spool(s) changed. Press Space and run Sync Spoolman "
+                "to update the filament list."
+            )
     except Exception as exc:
         log(f"sync failed: {exc}")
         if not automatic or not isinstance(exc, SpoolmanError):
@@ -1414,44 +1547,54 @@ def push_saved(name: str) -> None:
 
 def open_settings() -> None:
     settings = Plugin.settings()
-    html = (SETTINGS_HTML.replace("__ICON__", ICON_INLINE)
-            .replace("__URL__", escape(settings["spoolman_url"], quote=True))
-            .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else "")
-            .replace("__SPOOL__", "selected" if settings["profiles"] != "filament" else "")
-            .replace("__FILAMENT__", "selected" if settings["profiles"] == "filament" else "")
-            .replace("__B_PRINTER__", "selected" if settings["booking"] == "printer" else "")
-            .replace("__B_ESTIMATE__", "selected" if settings["booking"] == "estimate" else "")
-            .replace("__B_OFF__", "selected" if settings["booking"] == "off" else "")
-            .replace("__DEFAULT_MACRO__", escape(DEFAULT_MACRO, quote=True))
-            .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True))
-            .replace("__NOTE__", "" if can_drive_orca() else f'<p class="hint">{escape(LIVE_NOTE)}</p>'))
+    html = (
+        SETTINGS_HTML.replace("__ICON__", ICON_INLINE)
+        .replace("__URL__", escape(settings["spoolman_url"], quote=True))
+        .replace("__STARTUP__", "checked" if settings["sync_on_startup"] else "")
+        .replace("__SPOOL__", "selected" if settings["profiles"] != "filament" else "")
+        .replace("__FILAMENT__", "selected" if settings["profiles"] == "filament" else "")
+        .replace("__B_PRINTER__", "selected" if settings["booking"] == "printer" else "")
+        .replace("__B_ESTIMATE__", "selected" if settings["booking"] == "estimate" else "")
+        .replace("__B_OFF__", "selected" if settings["booking"] == "off" else "")
+        .replace("__DEFAULT_MACRO__", escape(DEFAULT_MACRO, quote=True))
+        .replace("__MACRO__", escape(settings["active_spool_macro"], quote=True))
+        .replace("__NOTE__", "" if can_drive_orca() else f'<p class="hint">{escape(LIVE_NOTE)}</p>')
+    )
     window = None
 
     def on_message(data):
         data = data if isinstance(data, dict) else {}
         url = normalize_url(str(data.get("url", "")))
         if data.get("action") == "test":
+
             def test():
                 try:
                     spools = Spoolman(url).spools()
                     window.post({"action": "status", "ok": True, "text": f"Connected: {len(spools)} active spool(s)."})
                 except Exception as exc:
                     window.post({"action": "status", "ok": False, "text": str(exc)})
+
             threading.Thread(target=test, daemon=True).start()
         elif data.get("action") == "save":
             if not url:
                 window.post({"action": "status", "ok": False, "text": "Enter your Spoolman address."})
                 return
             mode = str(data.get("profiles"))
-            Plugin.save_settings({"spoolman_url": url, "profiles": mode if mode in MODES else "spool",
-                                  "sync_on_startup": bool(data.get("sync_on_startup")),
-                                  "booking": str(data.get("booking")) if data.get("booking") in BOOKING else "printer",
-                                  "active_spool_macro": clean_macro(str(data.get("active_spool_macro", "")))})
+            Plugin.save_settings(
+                {
+                    "spoolman_url": url,
+                    "profiles": mode if mode in MODES else "spool",
+                    "sync_on_startup": bool(data.get("sync_on_startup")),
+                    "booking": str(data.get("booking")) if data.get("booking") in BOOKING else "printer",
+                    "active_spool_macro": clean_macro(str(data.get("active_spool_macro", ""))),
+                }
+            )
             window.close()
             start_sync(automatic=False)
 
-    window = orca.host.ui.create_window(html=html, title="Spoolman Settings", width=600,
-                                        height=740 if can_drive_orca() else 790, on_message=on_message)
+    window = orca.host.ui.create_window(
+        html=html, title="Spoolman Settings", width=600, height=740 if can_drive_orca() else 790, on_message=on_message
+    )
 
 
 def event_name(event: Any) -> str:
@@ -1460,6 +1603,7 @@ def event_name(event: Any) -> str:
 
 
 if orca is not None:
+
     class SyncAction(orca.script.ScriptPluginCapabilityBase):
         def get_name(self):
             return "Sync Spoolman"
@@ -1489,8 +1633,9 @@ if orca is not None:
             start_sync(automatic=False, live=True)
             if can_drive_orca():
                 keep_syncing()
-            return orca.ExecutionResult.success("Spoolman sync started; it repeats every 5 minutes "
-                                                "until OrcaSlicer closes")
+            return orca.ExecutionResult.success(
+                "Spoolman sync started; it repeats every 5 minutes until OrcaSlicer closes"
+            )
 
     class SettingsAction(orca.script.ScriptPluginCapabilityBase):
         def get_name(self):
@@ -1543,8 +1688,13 @@ if orca is not None:
             if settings["booking"] == "estimate":
                 return self.book_estimate(ctx, settings, ids, colours)
             try:
-                added = add_active_spool_to_file(Path(ctx.gcode_path), Spoolman(settings["spoolman_url"], timeout=5),
-                                                 clean_macro(settings["active_spool_macro"]), ids, colours)
+                added = add_active_spool_to_file(
+                    Path(ctx.gcode_path),
+                    Spoolman(settings["spoolman_url"], timeout=5),
+                    clean_macro(settings["active_spool_macro"]),
+                    ids,
+                    colours,
+                )
             except SpoolmanError as exc:  # never block an export: the print just isn't booked
                 log(f"active spool not set: {exc}")
                 return orca.ExecutionResult.skipped(f"active spool not set: {exc}")
@@ -1560,8 +1710,9 @@ if orca is not None:
                 lines = read_gcode(path)
                 ids = ids or option_in_gcode(lines, FILAMENT_IDS)
                 colours = colours or option_in_gcode(lines, FILAMENT_COLOURS)
-                booked = book_estimate(lines, Spoolman(settings["spoolman_url"], timeout=5), ids, colours,
-                                       Plugin.storage / "booked.json")
+                booked = book_estimate(
+                    lines, Spoolman(settings["spoolman_url"], timeout=5), ids, colours, Plugin.storage / "booked.json"
+                )
             except (SpoolmanError, OSError) as exc:  # never block an export: the print just isn't booked
                 log(f"filament use not booked: {exc}")
                 return orca.ExecutionResult.skipped(f"filament use not booked: {exc}")

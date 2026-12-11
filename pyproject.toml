@@ -1,0 +1,24 @@
+[project]
+name = "spoolman-for-orcaslicer"
+version = "0.1.0"
+description = "Your Spoolman spools in OrcaSlicer's filament list, with the grams left."
+requires-python = ">=3.10"
+license = "MIT"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "N"]
+ignore = [
+  "E501",  # ruff format wraps code; what's left is HTML and SVG strings
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004",  # size limits: the plugin is one file on purpose
+  "RUF001", "RUF002", "RUF003",  # "·" and "…" in names and text are intended
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["N802", "PLC0415"]
+
+[tool.coverage.run]
+source = ["spoolman_for_orcaslicer"]

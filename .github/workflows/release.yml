@@ -1,0 +1,47 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a GitHub Release with the plugin file attached.
+# The tag must match the plugin's `# version` header and have a section in CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test
+        run: python -m unittest discover -s tests
+      - name: Check version and changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          header=$(sed -n 's/^# version = "\(.*\)"$/\1/p' spoolman_for_orcaslicer.py)
+          project=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          if [ "$header" != "$version" ] || [ "$project" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, plugin header $header, pyproject $project: they must match"
+            exit 1
+          fi
+          awk -v v="$version" '
+            $0 ~ "^## " v "( |$)" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in v0.*|*-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" spoolman_for_orcaslicer.py \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease
