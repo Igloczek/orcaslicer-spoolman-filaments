@@ -96,8 +96,9 @@ What we don't do (yet): warn when a print needs more than the spool has left.
 
 ## Get started
 
-You need an **OrcaSlicer 2.6 nightly build** and a Spoolman server your
-computer can reach.
+**Requirements:** OrcaSlicer **2.5** or newer, and a Spoolman server your
+computer can reach. For every feature, use an **OrcaSlicer 2.6 nightly
+build** (see below).
 
 1. Download [`spoolman_for_orcaslicer.py`](spoolman_for_orcaslicer.py).
 2. In OrcaSlicer, open **Plugins**, install a plugin from a file, pick the
@@ -110,15 +111,18 @@ computer can reach.
 
 <img src="assets/screenshots/settings.png" alt="The plugin's settings window" width="480">
 
-<details>
-<summary>On OrcaSlicer 2.5.x</summary>
+### OrcaSlicer 2.5 vs 2.6 nightly
 
-The plugin loads on 2.5.x, but without the parts that need the 2.6 plugin
-API: no Spoolman tab, and presets aren't loaded or renamed live. You restart
-OrcaSlicer after a sync changed them, and the grams in the names stay as they
-were at startup.
+| | 2.5 | 2.6 nightly |
+|---|:-:|:-:|
+| Spool presets with grams, settings sync, booking prints | ✅ | ✅ |
+| New, changed and renamed presets without a restart | ❌ restart after a sync | ✅ |
+| Grams in the names kept current while OrcaSlicer runs | ❌ updated at startup | ✅ |
+| Spoolman tab | ❌ | ✅ |
 
-</details>
+> **Status: 0.x, a preview.** Everything above works on today's 2.6 nightly.
+> Version 1.0.0 comes once OrcaSlicer 2.6 is released and every feature is
+> tested on it.
 
 ## Everyday use
 

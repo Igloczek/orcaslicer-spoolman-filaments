@@ -1,9 +1,11 @@
 # Changelog
 
-## 1.0.0 — 2026-12-11
+## 0.1.0 — 2026-12-11
 
-Renamed to **Spoolman for OrcaSlicer** and rewritten. Made for OrcaSlicer 2.6
-(nightly builds); it loads on 2.5.x without the live updates and the Spoolman tab. Installing it takes over
+Renamed to **Spoolman for OrcaSlicer** and rewritten. A preview: it needs
+OrcaSlicer 2.5 or newer, and a 2.6 nightly build for live updates and the
+Spoolman tab. 1.0.0 follows once OrcaSlicer 2.6 is released and every
+feature is tested on it. Installing it takes over
 the settings of Spoolman Filaments; disable the old plugin afterwards and pick
 **Set active Spoolman spool** under Others > Slicing Pipeline Plugin.
 
@@ -33,7 +35,7 @@ the settings of Spoolman Filaments; disable the old plugin afterwards and pick
   permission.
 - New icon and a reworked settings window.
 
-## Spoolman Filaments (before the rename)
+## Spoolman Filaments (the old plugin, numbered on its own)
 
 ### 0.1.1 — 2026-10-08
 

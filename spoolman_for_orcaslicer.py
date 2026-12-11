@@ -4,7 +4,7 @@
 # name = "Spoolman for OrcaSlicer"
 # description = "Your Spoolman spools in OrcaSlicer's filament list, with grams left, settings synced both ways, and prints booked to the right spool"
 # author = "Bartek Igielski"
-# version = "1.0.0"
+# version = "0.1.0"
 # ///
 
 """Spoolman for OrcaSlicer.
