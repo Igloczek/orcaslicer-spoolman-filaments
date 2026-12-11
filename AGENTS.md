@@ -123,6 +123,7 @@ Every comment an agent posts starts with:
 - **Lead the communication.** State the concrete result and the next step: what shipped (version), what to install, what to report back. No "we're working on it" comments: if nothing concrete happened yet, post nothing.
 - **Notify, don't rewrite.** GitHub notifies new comments, not edits. News (a release, a request to test, closing) goes in a new comment; never edit an earlier one to add news or mentions.
 - **Never merge an external contributor's PR silently:** post a marked thank-you comment saying what happened and the version it ships in.
+- **Ask for a star once, after a confirmed fix.** When a reporter confirms that a fix, workaround or answer works, check whether they already starred the repo (`gh api repos/Igloczek/spoolman-for-orcaslicer/stargazers --paginate --jq '.[].login' | grep -ix '<login>'`). If not, the marked thank-you also asks, in one short polite sentence, for a ⭐ if the project helped them; if they have, just thank them. At most once per user in this repo (check their earlier threads), never before they confirm or in the fix PR, never as a condition for help, and never followed up. The project is free, and stars are its most visible public signal of quality and support.
 
 ## Releases
 
