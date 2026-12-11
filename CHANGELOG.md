@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- New: Choose Spool. A spool picker window (like Mainsail's) that puts the
-  spool's profile and colour into a filament slot and pins the spool, so the
-  active-spool step names that exact spool.
+- New: Spools panel. A spool picker (like Mainsail's) docked under the
+  sidebar that puts the spool's profile and colour into a filament slot and
+  pins the spool, so the active-spool step names that exact spool.
 - New: sliced G-code can set the active Spoolman spool. A slicing pipeline
   step ("Spoolman active spool") adds `SET_ACTIVE_SPOOL ID=<spool>` for each
   Spoolman filament profile in the print, picking the spool of that filament

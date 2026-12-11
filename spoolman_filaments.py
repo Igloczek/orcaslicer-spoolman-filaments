@@ -47,7 +47,7 @@ EXTRA_PREFIX = "orca_"
 PROFILE_FIELD = "orca_profile"
 DEFAULT_MACRO = "SET_ACTIVE_SPOOL ID={id}"
 DEFAULT_SETTINGS = {"spoolman_url": "", "sync_on_startup": True, "set_active_spool": True,
-                    "active_spool_macro": DEFAULT_MACRO}
+                    "active_spool_macro": DEFAULT_MACRO, "spool_panel": True}
 
 # Settings that get a Spoolman extra field ("orca_<key>") so they sync both ways.
 # Keys match PipSpool's, so Spoolman servers it already set up keep working.
@@ -1214,6 +1214,14 @@ header input { flex:1; padding:7px 10px; border:1px solid var(--line); border-ra
 header select { padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg);
   color:inherit; font:inherit; }
 main { flex:1; overflow:auto; padding:0 8px; }
+header button { padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:transparent;
+  color:inherit; font:inherit; cursor:pointer; }
+.meta { display:none; }
+@media (max-width: 560px) {
+  header { padding:10px 10px 8px; gap:6px; } main { padding:0 2px; }
+  th { display:none; } .wide { display:none; } .meta { display:block; }
+  td { padding:7px 6px; } .dot { width:22px; height:22px; }
+}
 table { width:100%; border-collapse:collapse; }
 th { position:sticky; top:0; background:var(--bg); text-align:left; font-size:12px; color:var(--muted);
   font-weight:600; padding:6px 10px; border-bottom:1px solid var(--line); }
@@ -1227,9 +1235,9 @@ footer { padding:10px 18px; min-height:1.4em; border-top:1px solid var(--line); 
 .ok { color:var(--ok); } .bad { color:var(--bad); }
 </style></head><body>
 <header><input id="q" type="search" placeholder="Search" autofocus>
-<select id="slot" hidden></select></header>
-<main><table><thead><tr><th></th><th>Filament</th><th>Material</th><th>Profile</th>
-<th class="num">Last used</th><th class="num">Weight</th></tr></thead><tbody id="rows">
+<select id="slot" hidden></select><button id="reload" title="Reload">⟳</button></header>
+<main><table><thead><tr><th></th><th>Filament</th><th class="wide">Material</th><th class="wide">Profile</th>
+<th class="num wide">Last used</th><th class="num">Weight</th></tr></thead><tbody id="rows">
 <tr><td colspan="6" class="sub">Loading spools…</td></tr></tbody></table></main>
 <footer id="status"></footer>
 <script>
@@ -1251,9 +1259,10 @@ function render() {
   $("rows").innerHTML = rows.map((s) => `<tr class="spool${s.remaining !== null && s.remaining <= 0 ? " empty" : ""}" data-id="${s.id}">
     <td><div class="dot" style="background:${esc(s.colour || "transparent")}"></div></td>
     <td><div class="sub">#${s.id} | ${esc(s.vendor)}</div>${esc(s.name)}
-      ${pinned[s.id] ? `<span class="pin">● slot ${esc(pinned[s.id])}</span>` : ""}</td>
-    <td>${esc(s.material)}</td><td class="sub">${esc(s.profile)}</td>
-    <td class="num">${esc(when(s.last_used))}</td>
+      ${pinned[s.id] ? `<span class="pin">● slot ${esc(pinned[s.id])}</span>` : ""}
+    <div class="sub meta">${esc(s.material)} · ${esc(when(s.last_used))}</div></td>
+    <td class="wide">${esc(s.material)}</td><td class="sub wide">${esc(s.profile)}</td>
+    <td class="num wide">${esc(when(s.last_used))}</td>
     <td class="num">${s.remaining === null ? "?" : Math.round(s.remaining) + "g"}${s.weight ? ` <span class="sub">/ ${kg(s.weight)}</span>` : ""}</td></tr>`).join("")
     || `<tr><td colspan="6" class="sub">No spools.</td></tr>`;
 }
@@ -1263,12 +1272,19 @@ $("rows").onclick = (e) => {
   window.orca.postMessage({action: "pick", spool: Number(tr.dataset.id), slot: Number($("slot").value || 1)});
 };
 $("q").oninput = render;
+$("reload").onclick = () => { status("", true); window.orca.postMessage({action: "ready"}); };
+// The slot may have been changed in the sidebar meanwhile: refresh when the pointer comes back.
+let last = Date.now();
+document.addEventListener("mouseenter", () => {
+  if (Date.now() - last > 3000) { last = Date.now(); window.orca.postMessage({action: "ready"}); }
+});
 window.orca.onMessage((msg) => {
   if (!msg) return;
   if (msg.action === "data") {
     data = msg;
-    const sel = $("slot");
+    const sel = $("slot"), keep = sel.value;
     sel.innerHTML = data.slots.map((s) => `<option value="${s.slot}">Slot ${s.slot}${s.preset ? ": " + esc(s.preset) : ""}</option>`).join("");
+    if (keep) sel.value = keep;
     sel.hidden = data.slots.length < 2;
     render();
   }
@@ -1307,22 +1323,73 @@ def pick_spool(choice: dict, slot: int) -> str:
     return done
 
 
-def open_choose_window() -> None:
+class SpoolPanel:
+    """The Spools panel docked beside the 3D view; one per app run.
+
+    OrcaSlicer runs a plugin's preset commands only on a Script worker or a thread it starts, so
+    the panel's work queue is served by a worker started from execute(). A panel opened at
+    startup (on_load) has a worker that can read Spoolman but not switch the slot until the
+    user runs Spools once; that run hands the queue to a worker that can.
+    """
+    handle: Any = None
+    jobs: "queue.Queue | None" = None
+    generation = 0
+    can_select = False
+    reload: Any = None
+
+
+def start_panel_worker(can_select: bool) -> None:
+    SpoolPanel.generation += 1
+    SpoolPanel.can_select = can_select
+    generation, jobs = SpoolPanel.generation, SpoolPanel.jobs
+
+    def worker():
+        while True:
+            job = jobs.get()
+            if job is None:
+                return
+            if generation != SpoolPanel.generation:
+                jobs.put(job)  # a newer worker took over
+                return
+            job()
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def open_spool_panel(can_select: bool) -> None:
+    """Show the docked Spools panel, opening it if needed. Call from execute (can_select) or on_load."""
+    if SpoolPanel.handle is not None:
+        try:
+            if SpoolPanel.handle.is_open():
+                if can_select and not SpoolPanel.can_select:
+                    start_panel_worker(True)
+                SpoolPanel.handle.show()
+                SpoolPanel.jobs.put(SpoolPanel.reload)
+                return
+        except Exception:
+            pass
+    SpoolPanel.jobs = queue.Queue()
+    SpoolPanel.handle = open_choose_window(docked=True, jobs=SpoolPanel.jobs)
+    start_panel_worker(can_select)
+
+
+def open_choose_window(docked: bool = False, jobs: "queue.Queue | None" = None) -> Any:
     settings = Runtime.settings()
     if not settings["spoolman_url"]:
         open_settings_window()
-        return
+        return None
     choices: dict[int, dict] = {}
     window = None
     # Window callbacks run on the UI thread without the plugin's identity, and threads they start
     # inherit none, so they can't call orca.host.tools. This worker is started from execute(),
     # which has it; the callbacks only queue work for it.
-    jobs: queue.Queue = queue.Queue()
+    own_worker = jobs is None
+    jobs = jobs if jobs is not None else queue.Queue()
 
     def worker():
         while True:
             try:
-                job = jobs.get(timeout=1800)
+                job = jobs.get(timeout=None if docked else 1800)
             except queue.Empty:
                 return
             if job is None:
@@ -1344,11 +1411,23 @@ def open_choose_window() -> None:
             if choice is None:
                 raise SpoolmanError(f"Spool #{spool_id} is gone; reopen Choose Spool.")
             window.post({"action": "status", "ok": True, "text": pick_spool(choice, slot)})
-            time.sleep(0.8)
-            window.close()
+            if docked:
+                load()
+                window.post({"action": "status", "ok": True, "text": f"Slot {slot}: #{choice['id']} {choice['name']}"})
+            else:
+                time.sleep(0.8)
+                window.close()
         except Exception as exc:
             text = str(exc)
-            if "waiting for a dialog" in text:
+            if "Script worker" in text or "needs a plugin or a script" in text:
+                text = ("OrcaSlicer lets a plugin switch the slot only after you start it: run Spools once "
+                        "(File > Plugins > Spoolman Filaments > Spools). The spool is pinned already.")
+                try:
+                    Runtime.save_pin(slot, choices[spool_id]["id"], choices[spool_id]["filament_id"])
+                    load()
+                except Exception:
+                    pass
+            elif "waiting for a dialog" in text:
                 text = "OrcaSlicer is asking about unsaved filament changes; answer it, then pick the spool again."
             window.post({"action": "status", "ok": False, "text": text})
 
@@ -1363,20 +1442,39 @@ def open_choose_window() -> None:
                 return
             jobs.put(lambda: pick(spool_id, slot))
 
-    threading.Thread(target=worker, daemon=True).start()
-    window = orca.host.ui.create_window(html=CHOOSE_HTML, title="Choose Spool", width=820, height=600,
-                                        on_message=on_message, on_close=lambda *_: jobs.put(None))
+    if own_worker:
+        threading.Thread(target=worker, daemon=True).start()
+    if docked:
+        SpoolPanel.reload = load
+        window = orca.host.ui.create_dock_panel(html=CHOOSE_HTML, title="Spools", width=330, height=640,
+                                                on_message=on_message, on_close=lambda *_: jobs.put(None),
+                                                dock="left")
+    else:
+        window = orca.host.ui.create_window(html=CHOOSE_HTML, title="Choose Spool", width=820, height=600,
+                                            on_message=on_message, on_close=lambda *_: jobs.put(None))
+    return window
 
 
 if orca is not None:
     class ChooseSpoolCapability(orca.script.ScriptPluginCapabilityBase):
         def get_name(self):
-            return "Choose Spool"
+            return "Spools"
+
+        def on_load(self):
+            Runtime.init_storage()
+            if Runtime.settings()["spoolman_url"] and Runtime.settings()["spool_panel"]:
+                try:
+                    open_spool_panel(can_select=False)
+                except Exception as exc:  # builds without docked panels: the action still works
+                    log(f"Spools panel not opened: {exc}")
 
         def execute(self):
             Runtime.init_storage()
-            open_choose_window()
-            return orca.ExecutionResult.success("Choose Spool opened")
+            if hasattr(orca.host.ui, "create_dock_panel"):
+                open_spool_panel(can_select=True)
+            else:
+                open_choose_window()
+            return orca.ExecutionResult.success("Spools opened")
 
     class SyncCapability(orca.script.ScriptPluginCapabilityBase):
         def get_name(self):

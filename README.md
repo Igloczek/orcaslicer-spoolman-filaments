@@ -99,7 +99,7 @@ SET_ACTIVE_SPOOL ID=42
 ; <<< spoolman active spool
 ```
 
-The spool picked for that filament slot in **Choose Spool** (below) is used
+The spool picked for that filament slot in the **Spools** panel (below) is used
 while the slot still holds that spool's profile. Otherwise the spool is
 chosen from the filament's non-archived spools in Spoolman:
 
@@ -114,10 +114,11 @@ be reached the G-code is exported unchanged. The command can be changed in
 the settings (`{id}` becomes the spool id), e.g. for a printer that uses a
 different macro.
 
-### Choose Spool
+### Spools panel
 
-**Choose Spool** (File > Plugins > Spoolman Filaments, ▷) lists the
-non-archived spools like Mainsail's spool picker: colour, id, vendor, name,
+The **Spools** panel docks under the sidebar in Prepare and Preview (it opens
+at startup; File > Plugins > Spoolman Filaments > Spools brings it back). It
+lists the non-archived spools like Mainsail's spool picker: colour, id, vendor, name,
 material, profile, last used and weight left, most recently used first, with
 a search box. Clicking a spool:
 
@@ -129,6 +130,9 @@ a search box. Clicking a spool:
 
 Steps 1 and 2 need an OrcaSlicer build with plugin preset commands (newer
 than 2.5.3); on 2.5.3 the spool is pinned and you select the profile yourself.
+OrcaSlicer runs those commands only for plugin code the user started, so
+after each start of OrcaSlicer run **Spools** once from File > Plugins before
+the panel can switch the slot; until then a click only pins the spool.
 
 Klipper needs the `SET_ACTIVE_SPOOL` macro from the
 [Moonraker Spoolman docs](https://moonraker.readthedocs.io/en/latest/configuration/#spoolman):
