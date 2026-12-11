@@ -2,6 +2,17 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## 0.2.0 - 2026-12-11
+
+The same plugin on a cleaner base: nothing changes in how it works.
+
+### Changed
+
+- **Built from a tested source.** The plugin file is now built from small, separately tested modules, and every release is tested both as source and as the exact file you download.
+- **One link for the newest version.** [`releases/latest/download/spoolman_for_orcaslicer.py`](https://github.com/Igloczek/spoolman-for-orcaslicer/releases/latest/download/spoolman_for_orcaslicer.py) always gets the latest release.
+
+**Update:** download `spoolman_for_orcaslicer.py` below and install it in OrcaSlicer under **Plugins**, replacing the old one. Your settings and presets stay.
+
 ## 0.1.0 - 2026-12-11
 
 The first preview: your Spoolman spools, right in OrcaSlicer's filament list.
