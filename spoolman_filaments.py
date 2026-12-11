@@ -533,10 +533,15 @@ class Report:
     pushed: list[str] = field(default_factory=list)
     fields_created: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    loaded: list[str] = field(default_factory=list)  # loaded into the running OrcaSlicer
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.created or self.updated or self.removed)
 
     @property
     def restart_needed(self) -> bool:
-        return bool(self.created or self.updated or self.removed)
+        return bool(self.removed) or any(n not in self.loaded for n in self.created + self.updated)
 
     def summary(self) -> str:
         lines = []
@@ -877,7 +882,8 @@ def run_sync(automatic: bool) -> None:
         try:
             report = Runtime.syncer().sync()
             log(report.summary())
-            if not automatic or report.restart_needed or report.errors:
+            load_into_orca(report)
+            if not automatic or report.changed or report.errors:
                 show(report.summary(), icon="warning" if report.errors else "info")
         except Exception as exc:
             log(f"sync failed: {exc}")
@@ -887,6 +893,21 @@ def run_sync(automatic: bool) -> None:
             Runtime.lock.release()
 
     threading.Thread(target=work, daemon=True).start()
+
+
+def load_into_orca(report: Report) -> None:
+    """Load new and updated profiles into the running OrcaSlicer, so no restart is needed.
+
+    Uses OrcaSlicer's own preset import (the File > Import > Import Configs path), which also
+    uploads them to the Orca cloud. Anything that fails to load waits for the next start.
+    """
+    for name in report.created + report.updated:
+        try:
+            path = profile_path(Runtime.profile_dir(), name)
+            orca.host.tools.call("preset_import", {"path": str(path), "on_conflict": "overwrite"})
+            report.loaded.append(name)
+        except Exception as exc:  # older builds without the command, or tools not allowed
+            log(f"could not load {name!r} now, it loads at the next start: {exc}")
 
 
 def run_push(preset_name: str) -> None:
@@ -1066,7 +1087,8 @@ if orca is not None:
         def register_capabilities(self):
             # Syncs and saves run on background threads. Without the grant, starting the startup
             # sync timer from on_load (a worker thread) raises PermissionError and the load fails.
-            orca.request_permissions(threading=True)
+            # tools: preset_import loads synced profiles into the running app.
+            orca.request_permissions(threading=True, tools=True)
             orca.register_capability(SyncCapability)
             orca.register_capability(SettingsCapability)
             orca.register_capability(ActiveSpoolCapability)
